@@ -1,0 +1,382 @@
+import { DiscordAPIError } from "@discordjs/rest";
+import { ChannelType } from "discord-api-types/v10";
+import { Hono, type Context } from "hono";
+import { sql } from "../db.js";
+import { canManageGuild, channelPermissions, has, highestRolePosition, memberPermissions, P, REQUIRED_PERMISSIONS } from "../discord/permissions.js";
+import * as discord from "../discord/rest.js";
+import * as service from "../panels/service.js";
+import * as store from "../panels/store.js";
+import { langOf, tx, type Lang, type Text } from "../i18n.js";
+import { UserError, type Button, type Code, type Panel } from "../panels/types.js";
+import { canAccessGuild, isOwner, requireSession, type AppEnv } from "./auth.js";
+
+export const api = new Hono<AppEnv>();
+api.use("*", requireSession);
+
+/** The web UI sends X-Lang; other clients fall back to Accept-Language. */
+const requestLang = (c: Context): Lang => langOf(c.req.header("X-Lang") ?? c.req.header("Accept-Language"));
+
+api.onError((err, c) => {
+  const lang = requestLang(c);
+  if (err instanceof UserError) return c.json({ error: err.in(lang), ...(err.link ? { fix: { url: err.link.url, label: err.link.label[lang] } } : {}) }, 400);
+  if (err instanceof HttpError) return c.json({ error: err.text[lang] }, err.status);
+  if (err instanceof DiscordAPIError) {
+    console.error("Discord API error", err);
+    return c.json({ error: `${lang === "fr" ? "Discord a refusé" : "Discord refused"}: ${err.message}` }, 502);
+  }
+  console.error(err);
+  return c.json({ error: lang === "fr" ? "Erreur interne." : "Internal error." }, 500);
+});
+
+class HttpError extends Error {
+  constructor(
+    public status: 403 | 404,
+    public text: Text,
+  ) {
+    super(text.en);
+  }
+}
+
+// ---------- Helpers ----------
+
+async function guildAccess(c: Context<AppEnv>, guildId: string): Promise<void> {
+  if (!canAccessGuild(c.get("session"), guildId)) throw new HttpError(403, tx("You don't manage this server.", "Tu ne gères pas ce serveur."));
+  const present = (await discord.botGuilds()).some((g) => g.id === guildId);
+  if (!present) throw new HttpError(404, tx("The bot isn't on this server.", "Le bot n'est pas sur ce serveur."));
+}
+
+async function buttonAccess(c: Context<AppEnv>): Promise<Button> {
+  const button = await store.getButton(c.req.param("id") ?? "");
+  if (!button) throw new HttpError(404, tx("Button not found.", "Bouton introuvable."));
+  await guildAccess(c, button.guild_id);
+  return button;
+}
+
+async function codeAccess(c: Context<AppEnv>): Promise<Code> {
+  const code = await store.getCode(c.req.param("id") ?? "");
+  if (!code) throw new HttpError(404, tx("Code not found.", "Code introuvable."));
+  await guildAccess(c, code.guild_id);
+  return code;
+}
+
+async function panelAccess(c: Context<AppEnv>): Promise<Panel> {
+  const panel = await store.getPanel(c.req.param("id") ?? "");
+  if (!panel) throw new HttpError(404, tx("Panel not found.", "Panneau introuvable."));
+  await guildAccess(c, panel.guild_id);
+  return panel;
+}
+
+function publicPanel(panel: Panel) {
+  const { webhook_token, ...rest } = panel;
+  return rest;
+}
+
+function publicCode<T extends Code>(code: T) {
+  const { password_hash, password_enc, everyone_overwrite, ...rest } = code;
+  return { ...rest, code_readable: !!password_enc };
+}
+
+const actorOf = (c: Context<AppEnv>): service.Actor => {
+  const s = c.get("session");
+  return { id: s.user_id, bypass: isOwner(s) };
+};
+
+type Body = Record<string, unknown>;
+const str = (b: Body, k: string) => (typeof b[k] === "string" ? (b[k] as string) : undefined);
+const nullableId = (b: Body, k: string) => {
+  const v = b[k];
+  return typeof v === "string" && /^\d+$/.test(v) ? v : null;
+};
+const num = (b: Body, k: string) => (typeof b[k] === "number" ? (b[k] as number) : undefined);
+const bool = (b: Body, k: string) => (typeof b[k] === "boolean" ? (b[k] as boolean) : undefined);
+
+function buttonInput(b: Body): service.ButtonInput {
+  return {
+    label: str(b, "label") ?? "",
+    emoji: "emoji" in b ? (str(b, "emoji") ?? null) : undefined,
+    style: num(b, "style"),
+    description: str(b, "description"),
+    enabled: bool(b, "enabled"),
+    caseSensitive: bool(b, "caseSensitive"),
+    maxAttempts: num(b, "maxAttempts"),
+    cooldownSeconds: num(b, "cooldownSeconds"),
+  };
+}
+
+function codeInput(b: Body): service.CodeInput {
+  return {
+    name: "name" in b ? (str(b, "name") ?? null) : undefined,
+    password: str(b, "password"),
+    roleId: nullableId(b, "roleId"),
+    channelId: "channelId" in b ? nullableId(b, "channelId") : undefined,
+    managePermissions: bool(b, "managePermissions"),
+    welcomeMessage: "welcomeMessage" in b ? (str(b, "welcomeMessage") ?? null) : undefined,
+    announceUnlocks: bool(b, "announceUnlocks"),
+  };
+}
+
+function panelInput(b: Body): service.PanelInput {
+  const channelId = nullableId(b, "channelId");
+  if (!channelId) throw new UserError(tx("Pick the panel's channel.", "Choisis le salon du panneau."));
+  return {
+    channelId,
+    title: str(b, "title") ?? "",
+    description: str(b, "description"),
+    color: num(b, "color"),
+    imageUrl: str(b, "imageUrl") ?? null,
+    botName: "botName" in b ? (str(b, "botName") ?? null) : undefined,
+  };
+}
+
+async function json(c: Context): Promise<Body> {
+  const body = await c.req.json().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new UserError(tx("Invalid request.", "Requête invalide."));
+  return body as Body;
+}
+
+// ---------- Routes ----------
+
+api.get("/me", (c) => {
+  const s = c.get("session");
+  return c.json({ user: { id: s.user_id, username: s.username, avatar: s.avatar }, owner: isOwner(s), csrf: s.csrf });
+});
+
+api.get("/guilds", async (c) => {
+  const s = c.get("session");
+  if (c.req.query("refresh")) discord.invalidate("bot-guilds");
+  const botGuilds = await discord.botGuilds();
+  const present = new Set(botGuilds.map((g) => g.id));
+  const counts = new Map(
+    (await sql<{ guild_id: string; n: number }[]>`select guild_id, count(*)::int as n from buttons group by guild_id`).map((r) => [r.guild_id, r.n]),
+  );
+  const mine = s.guilds
+    .filter((g) => g.owner || canManageGuild(g.permissions))
+    .map((g) => ({ id: g.id, name: g.name, icon: g.icon, botPresent: present.has(g.id), buttons: counts.get(g.id) ?? 0 }));
+  const others = isOwner(s)
+    ? botGuilds
+        .filter((g) => !mine.some((m) => m.id === g.id))
+        .map((g) => ({ id: g.id, name: g.name, icon: g.icon, botPresent: true, buttons: counts.get(g.id) ?? 0 }))
+    : [];
+  const sort = (a: { botPresent: boolean; name: string }, b: { botPresent: boolean; name: string }) =>
+    Number(b.botPresent) - Number(a.botPresent) || a.name.localeCompare(b.name, "fr");
+  return c.json({ mine: mine.sort(sort), others: others.sort(sort) });
+});
+
+api.get("/guilds/:gid", async (c) => {
+  const guildId = c.req.param("gid");
+  // Back from re-authorizing Lockroom: its role and permissions just changed.
+  if (c.req.query("refresh")) discord.invalidate(`guild:${guildId}`);
+  await guildAccess(c, guildId);
+  const [g, channels, roles, me] = await Promise.all([
+    discord.guild(guildId),
+    discord.guildChannels(guildId),
+    discord.guildRoles(guildId),
+    discord.botMember(guildId),
+  ]);
+  await store.upsertGuild(guildId, g.name, g.icon);
+  const perms = memberPermissions(g, roles, me);
+  const top = highestRolePosition(roles, me);
+  const [settings, panels, buttons, codes] = await Promise.all([
+    store.guildSettings(guildId),
+    store.guildPanels(guildId),
+    store.guildButtons(guildId),
+    store.guildCodes(guildId),
+  ]);
+
+  return c.json({
+    guild: { id: g.id, name: g.name, icon: g.icon, lang: settings.language ?? langOf(g.preferred_locale) },
+    bot: {
+      manageRoles: has(perms, P.ManageRoles),
+      topRolePosition: top,
+      nick: me.nick ?? null,
+      username: me.user.global_name ?? me.user.username,
+      avatarUrl: discord.avatarUrl(me.user),
+      missing: REQUIRED_PERMISSIONS.filter((p) => !has(perms, p.flag)).map((p) => p[requestLang(c)]),
+      inviteUrl: service.inviteUrl(guildId),
+    },
+    channels: channels
+      .filter((ch) => ch.type === ChannelType.GuildCategory || service.PROTECTABLE_CHANNEL_TYPES.includes(ch.type))
+      .map((ch) => {
+        const cp = channelPermissions(g, roles, me, ch);
+        return {
+          id: ch.id,
+          name: "name" in ch ? ch.name : "",
+          type: ch.type,
+          parentId: "parent_id" in ch ? (ch.parent_id ?? null) : null,
+          position: "position" in ch ? ch.position : 0,
+          canLock: has(cp, P.ViewChannel) && has(cp, P.ManageRoles),
+          canPost: has(cp, P.ViewChannel) && has(cp, P.SendMessages) && service.PANEL_CHANNEL_TYPES.includes(ch.type),
+          canWebhook: has(cp, P.ManageWebhooks),
+        };
+      }),
+    roles: roles
+      .filter((r) => r.id !== guildId)
+      .sort((a, b) => b.position - a.position)
+      .map((r) => ({ id: r.id, name: r.name, color: r.color, position: r.position, assignable: !r.managed && r.position < top })),
+    settings,
+    panels: panels.map(publicPanel),
+    buttons: buttons.map((b) => ({ ...b, codes: codes.filter((x) => x.button_id === b.id).map(publicCode) })),
+  });
+});
+
+api.patch("/guilds/:gid/settings", async (c) => {
+  const guildId = c.req.param("gid");
+  await guildAccess(c, guildId);
+  const b = await json(c);
+  await store.upsertGuild(guildId);
+  if ("logChannelId" in b) await sql`update guilds set log_channel_id = ${nullableId(b, "logChannelId")}, updated_at = now() where id = ${guildId}`;
+  if ("botName" in b) await service.setBotNickname(guildId, str(b, "botName") ?? null);
+  if ("language" in b) {
+    const language = b.language === "en" || b.language === "fr" ? b.language : null;
+    const before = await service.guildLang(guildId);
+    await sql`update guilds set language = ${language}, updated_at = now() where id = ${guildId}`;
+    // Panels carry default labels in the guild language.
+    if ((await service.guildLang(guildId)) !== before) {
+      for (const p of await store.guildPanels(guildId)) void service.publishPanel(p.id).catch(console.error);
+    }
+  }
+  return c.json({ ok: true });
+});
+
+api.post("/guilds/:gid/panels", async (c) => {
+  const guildId = c.req.param("gid");
+  await guildAccess(c, guildId);
+  await store.upsertGuild(guildId);
+  const panel = await service.createPanel(guildId, panelInput(await json(c)));
+  return c.json({ panel: publicPanel(panel) });
+});
+
+function nullableUuid(v: unknown): string | null {
+  return typeof v === "string" && store.isUuid(v) ? v : null;
+}
+
+api.patch("/panels/:id", async (c) => {
+  const panel = await panelAccess(c);
+  const updated = await service.updatePanel(panel, panelInput(await json(c)));
+  return c.json({ panel: publicPanel(updated) });
+});
+
+api.post("/panels/:id/republish", async (c) => {
+  const panel = await panelAccess(c);
+  const b = await c.req.json().catch(() => ({}));
+  const updated = await service.publishPanel(panel.id, { repost: (b as Body).repost === true, force: true });
+  return c.json({ panel: publicPanel(updated) });
+});
+
+api.post("/panels/:id/order", async (c) => {
+  const panel = await panelAccess(c);
+  const b = await json(c);
+  const ids = Array.isArray(b.buttonIds) ? b.buttonIds.filter((x): x is string => typeof x === "string") : [];
+  await service.reorderButtons(panel, ids);
+  return c.json({ ok: true });
+});
+
+api.delete("/panels/:id", async (c) => {
+  const panel = await panelAccess(c);
+  await service.deletePanel(panel);
+  return c.json({ ok: true });
+});
+
+api.post("/panels/:id/buttons", async (c) => {
+  const panel = await panelAccess(c);
+  const b = await json(c);
+  const button = await service.createButton(panel, buttonInput((b.button ?? {}) as Body), codeInput((b.code ?? {}) as Body), actorOf(c));
+  return c.json({ button });
+});
+
+api.get("/buttons/:id", async (c) => {
+  const button = await buttonAccess(c);
+  const [codes, events] = await Promise.all([store.buttonCodes(button.id), store.buttonEvents(button.id, 100)]);
+  const withHolders = await Promise.all(codes.map(async (x) => ({ ...publicCode(x), code: service.readCode(x), holders: (await store.holders(x.id)).length })));
+  return c.json({ button, codes: withHolders, events });
+});
+
+api.patch("/buttons/:id", async (c) => {
+  const button = await buttonAccess(c);
+  const updated = await service.updateButton(button, buttonInput(await json(c)));
+  return c.json({ button: updated });
+});
+
+api.delete("/buttons/:id", async (c) => {
+  const button = await buttonAccess(c);
+  await service.deleteButton(button);
+  return c.json({ ok: true });
+});
+
+api.post("/buttons/:id/codes", async (c) => {
+  const button = await buttonAccess(c);
+  const code = await service.createCode(button, codeInput(await json(c)), actorOf(c));
+  return c.json({ code: publicCode(code) });
+});
+
+api.patch("/codes/:id", async (c) => {
+  const code = await codeAccess(c);
+  const updated = await service.updateCode(code, codeInput(await json(c)), actorOf(c));
+  return c.json({ code: publicCode(updated) });
+});
+
+api.delete("/codes/:id", async (c) => {
+  const code = await codeAccess(c);
+  await service.deleteCode(code);
+  return c.json({ ok: true });
+});
+
+api.post("/codes/:id/revoke", async (c) => {
+  const code = await codeAccess(c);
+  const s = c.get("session");
+  const count = await service.revokeAll(code, { id: s.user_id, name: s.username });
+  return c.json({ revoked: count });
+});
+
+api.get("/guilds/:gid/stats", async (c) => {
+  const guildId = c.req.param("gid");
+  await guildAccess(c, guildId);
+  const scope = { guildId };
+  const [stats, daily, buttons] = await Promise.all([store.stats(scope), store.daily(scope), store.buttonStats(scope)]);
+  return c.json({ stats, daily, buttons });
+});
+
+api.get("/panels/:id/stats", async (c) => {
+  const panel = await panelAccess(c);
+  const scope = { panelId: panel.id };
+  const [stats, daily, buttons] = await Promise.all([store.stats(scope), store.daily(scope), store.buttonStats(scope)]);
+  return c.json({ stats, daily, buttons });
+});
+
+api.get("/buttons/:id/stats", async (c) => {
+  const button = await buttonAccess(c);
+  const scope = { buttonId: button.id };
+  const [stats, daily, codes] = await Promise.all([store.stats(scope), store.daily(scope), store.codeStats(button.id)]);
+  return c.json({ stats, daily, codes });
+});
+
+api.get("/admin/overview", async (c) => {
+  if (!isOwner(c.get("session"))) throw new HttpError(403, tx("Bot owners only.", "Réservé aux propriétaires du bot."));
+  const botGuilds = await discord.botGuilds();
+  const [totals] = await sql<{ buttons: number; panels: number; unlocks: number; fails_24h: number; unlocks_24h: number }[]>`
+    select
+      (select count(*)::int from buttons) as buttons,
+      (select count(*)::int from panels) as panels,
+      (select count(*)::int from events where kind = 'unlock') as unlocks,
+      (select count(*)::int from events where kind = 'unlock' and created_at > now() - interval '1 day') as unlocks_24h,
+      (select count(*)::int from events where kind = 'fail' and created_at > now() - interval '1 day') as fails_24h`;
+  const perGuild = await sql<{ guild_id: string; buttons: number; unlocks: number; last_activity: Date | null }[]>`
+    select b.guild_id, count(distinct b.id)::int as buttons,
+      count(e.id) filter (where e.kind = 'unlock')::int as unlocks, max(e.created_at) as last_activity
+    from buttons b left join events e on e.button_id = b.id group by b.guild_id`;
+  const byId = new Map(perGuild.map((r) => [r.guild_id, r]));
+  const daily = await sql<{ day: string; unlocks: number; fails: number }[]>`
+    select to_char(d, 'YYYY-MM-DD') as day,
+      count(e.id) filter (where e.kind = 'unlock')::int as unlocks,
+      count(e.id) filter (where e.kind = 'fail')::int as fails
+    from generate_series(current_date - 29, current_date, interval '1 day') d
+    left join events e on e.created_at >= d and e.created_at < d + interval '1 day'
+    group by d order by d`;
+  return c.json({
+    totals: { ...totals, guilds: botGuilds.length },
+    daily,
+    guilds: botGuilds
+      .map((g) => ({ id: g.id, name: g.name, icon: g.icon, ...(byId.get(g.id) ?? { buttons: 0, unlocks: 0, last_activity: null }) }))
+      .sort((a, b) => b.unlocks - a.unlocks || a.name.localeCompare(b.name)),
+  });
+});

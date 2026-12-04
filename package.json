@@ -1,0 +1,38 @@
+{
+  "name": "lockroom",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.4",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "tsx": "^4.23.15",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.1",
+    "vue": "^3.5.47",
+    "vue-router": "^5.6.1",
+    "vue-tsc": "^3.3.14"
+  },
+  "dependencies": {
+    "@discordjs/rest": "^2.6.3",
+    "@hono/node-server": "^2.1.11",
+    "discord-api-types": "^0.38.62",
+    "hono": "^4.13.23",
+    "postgres": "^4.2.0"
+  },
+  "scripts": {
+    "dev": "tsx watch --env-file=.env src/index.ts",
+    "dev:web": "vite",
+    "build": "npm run build:server && npm run build:web",
+    "build:server": "tsc -p .",
+    "build:web": "vue-tsc -p web --noEmit && vite build",
+    "start": "node dist/index.js",
+    "test": "node --import tsx --test \"src/**/*.test.ts\"",
+    "typecheck": "tsc -p . --noEmit && vue-tsc -p web --noEmit",
+    "import:easy-roles": "node dist/import/easy-roles.js"
+  }
+}
