@@ -22,6 +22,7 @@ const menu = ref(false);
             <span>{{ session.me.user.username }}</span>
           </button>
           <div v-if="menu" class="user-menu card" @click="menu = false">
+            <RouterLink to="/me" class="btn btn-ghost btn-sm">{{ t.nav.myData }}</RouterLink>
             <button class="btn btn-ghost btn-sm" @click="logout">{{ t.nav.logout }}</button>
           </div>
         </div>
@@ -36,6 +37,12 @@ const menu = ref(false);
       </Transition>
     </RouterView>
   </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <RouterLink to="/legal" class="faint">{{ t.legal.link }}</RouterLink>
+    </div>
+  </footer>
 
   <div class="toasts" aria-live="polite">
     <TransitionGroup name="toast">
@@ -102,6 +109,18 @@ const menu = ref(false);
 }
 main {
   padding-bottom: 80px;
+}
+.site-footer {
+  border-top: 1px solid var(--border);
+  padding-block: 18px;
+  font-size: 0.85rem;
+  text-align: center;
+}
+.site-footer a {
+  text-decoration: none;
+}
+.site-footer a:hover {
+  text-decoration: underline;
 }
 .toasts {
   position: fixed;

@@ -2,20 +2,29 @@
 import { computed, onMounted, ref } from "vue";
 import { api, guildIcon, initials, relative, type Button, type GuildDetail } from "../api";
 import DiscordMessage from "../components/DiscordMessage.vue";
+import GuildData from "../components/GuildData.vue";
+import ListRefresh from "../components/ListRefresh.vue";
 import RoleChip from "../components/RoleChip.vue";
 import SearchSelect from "../components/SearchSelect.vue";
 import StatsCard from "../components/StatsCard.vue";
 import { channelChoices, channelName, mentionNames, roleOf } from "../guild";
 import { t, type Lang } from "../i18n";
 import { reloadOnReturn } from "../invite";
+import { useRouter } from "vue-router";
 import { toast, toastError } from "../toast";
 
 const props = defineProps<{ gid: string }>();
+const router = useRouter();
 const d = ref<GuildDetail | null>(null);
 const logChannel = ref<string>("");
 const language = ref<Lang | "">("");
 const botName = ref("");
+// undefined: unchanged; null: back to the default avatar; string: new image as a data URL.
+const botAvatar = ref<string | null | undefined>(undefined);
+const avatarInput = ref<HTMLInputElement | null>(null);
 const savingSettings = ref(false);
+const MAX_AVATAR_BYTES = 4 * 1024 * 1024;
+const AVATAR_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
 async function load(refresh = false) {
   try {
@@ -23,6 +32,7 @@ async function load(refresh = false) {
     logChannel.value = d.value.settings.log_channel_id ?? "";
     language.value = d.value.settings.language ?? "";
     botName.value = d.value.bot.nick ?? "";
+    botAvatar.value = undefined;
   } catch (err) {
     toastError(err);
   }
@@ -36,7 +46,6 @@ const panels = computed(() =>
     buttons: (d.value?.buttons ?? []).filter((b) => b.panel_id === p.id).sort((a, b) => a.position - b.position),
   })),
 );
-const holdersOf = (b: Button) => b.codes.reduce((s, c) => s + c.holders, 0);
 const lastUnlockOf = (b: Button) =>
   b.codes.reduce<string | null>((m, c) => (c.last_unlock && (!m || c.last_unlock > m) ? c.last_unlock : m), null);
 const rolesOf = (b: Button) => [...new Set(b.codes.map((c) => c.role_id))];
@@ -45,7 +54,6 @@ const totals = computed(() => {
   return {
     panels: d.value?.panels.length ?? 0,
     buttons: buttons.length,
-    holders: buttons.reduce((s, b) => s + holdersOf(b), 0),
     fails: buttons.reduce((s, b) => s + b.fails_24h, 0),
   };
 });
@@ -57,8 +65,25 @@ const settingsChanged = computed(
     !!d.value &&
     (logChannel.value !== (d.value.settings.log_channel_id ?? "") ||
       language.value !== (d.value.settings.language ?? "") ||
-      botName.value.trim() !== (d.value.bot.nick ?? "")),
+      botName.value.trim() !== (d.value.bot.nick ?? "") ||
+      botAvatar.value !== undefined),
 );
+
+const avatarPreview = computed(() => (typeof botAvatar.value === "string" ? botAvatar.value : botAvatar.value === null ? null : d.value?.bot.avatarUrl));
+const hasCustomAvatar = computed(() => (botAvatar.value === undefined ? !!d.value?.bot.customAvatar : botAvatar.value !== null));
+
+function pickAvatar(e: Event) {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  if (!AVATAR_TYPES.includes(file.type)) return toastError(new Error(t.value.guild.botAvatarType));
+  if (file.size > MAX_AVATAR_BYTES) return toastError(new Error(t.value.guild.botAvatarTooBig));
+  const reader = new FileReader();
+  reader.onload = () => (botAvatar.value = String(reader.result));
+  reader.onerror = () => toastError(reader.error);
+  reader.readAsDataURL(file);
+}
 
 async function saveSettings() {
   savingSettings.value = true;
@@ -69,6 +94,7 @@ async function saveSettings() {
         logChannelId: logChannel.value || null,
         language: language.value || null,
         ...(botName.value.trim() !== (d.value!.bot.nick ?? "") ? { botName: botName.value.trim() || null } : {}),
+        ...(botAvatar.value !== undefined ? { botAvatar: botAvatar.value } : {}),
       },
     });
     toast(t.value.guild.settingsSaved);
@@ -109,7 +135,7 @@ const buttonLink = (b: Button) => `/guilds/${props.gid}/panels/${b.panel_id}?but
         <div class="title">
           <h1>{{ d.guild.name }}</h1>
           <p class="muted">
-            {{ t.guild.summary(totals.panels, totals.buttons, totals.holders) }}<template v-if="totals.fails">{{ t.guild.fails(totals.fails) }}</template>
+            {{ t.guild.summary(totals.panels, totals.buttons) }}<template v-if="totals.fails">{{ t.guild.fails(totals.fails) }}</template>
           </p>
         </div>
         <RouterLink :to="`/guilds/${gid}/panels/new`" class="btn btn-primary">{{ t.guild.newPanel }}</RouterLink>
@@ -163,7 +189,6 @@ const buttonLink = (b: Button) => `/guilds/${props.gid}/panels/${b.panel_id}?but
                   </span>
                 </span>
                 <span class="button-stats">
-                  <span :title="t.guild.membersTitle"><strong>{{ holdersOf(b) }}</strong> {{ t.guild.members(holdersOf(b)) }}</span>
                   <span class="faint" :title="t.guild.lastGranted(relative(lastUnlockOf(b)))">{{ relative(lastUnlockOf(b)) }}</span>
                 </span>
                 <span v-if="b.fails_24h" class="pill pill-danger" :title="t.guild.failsTitle">{{ b.fails_24h }} ✕</span>
@@ -188,7 +213,10 @@ const buttonLink = (b: Button) => `/guilds/${props.gid}/panels/${b.panel_id}?but
         <div class="settings-grid">
           <div class="field">
             <label for="log-channel">{{ t.guild.logLabel }}</label>
-            <SearchSelect id="log-channel" v-model="logChannel" :groups="postable" :none="t.guild.off" />
+            <div class="with-refresh">
+              <SearchSelect id="log-channel" v-model="logChannel" :groups="postable" :none="t.guild.off" />
+              <ListRefresh :d="d" />
+            </div>
             <p class="help">{{ t.guild.logHelp }}</p>
           </div>
           <div class="field">
@@ -205,10 +233,26 @@ const buttonLink = (b: Button) => `/guilds/${props.gid}/panels/${b.panel_id}?but
             <input id="guild-bot-name" v-model="botName" class="input" maxlength="32" :placeholder="d.bot.username" />
             <p class="help">{{ t.guild.botNameHelp }}</p>
           </div>
+          <div class="field">
+            <span class="label" id="guild-bot-avatar">{{ t.guild.botAvatarLabel }}</span>
+            <div class="avatar-row" role="group" aria-labelledby="guild-bot-avatar">
+              <img v-if="avatarPreview" :src="avatarPreview" alt="" width="56" height="56" class="avatar" />
+              <span v-else class="avatar avatar-default" aria-hidden="true">🤖</span>
+              <input ref="avatarInput" type="file" hidden :accept="AVATAR_TYPES.join(',')" @change="pickAvatar" />
+              <button type="button" class="btn btn-sm" @click="avatarInput?.click()">{{ t.guild.botAvatarChoose }}</button>
+              <button v-if="hasCustomAvatar" type="button" class="btn btn-sm btn-ghost" @click="botAvatar = null">{{ t.guild.botAvatarReset }}</button>
+            </div>
+            <p class="help">{{ t.guild.botAvatarHelp }}</p>
+          </div>
         </div>
         <div class="settings-actions">
           <button class="btn" :disabled="savingSettings || !settingsChanged" @click="saveSettings">{{ t.common.save }}</button>
         </div>
+      </section>
+
+      <section class="card settings">
+        <h2>{{ t.guildData.title }}</h2>
+        <GuildData :guild-id="gid" bot-present @erased="router.push('/')" />
       </section>
 
       <section class="card tip">
@@ -410,6 +454,25 @@ const buttonLink = (b: Button) => `/guilds/${props.gid}/panels/${b.panel_id}?but
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 18px;
+}
+.avatar-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.avatar {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex: none;
+}
+.avatar-default {
+  display: grid;
+  place-items: center;
+  background: var(--surface-3);
+  font-size: 1.6rem;
 }
 .settings-actions {
   display: flex;

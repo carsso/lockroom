@@ -8,6 +8,7 @@ import DiscordMessage, { type PreviewButton } from "../components/DiscordMessage
 import DiscordModal from "../components/DiscordModal.vue";
 import RoleChip from "../components/RoleChip.vue";
 import SearchSelect from "../components/SearchSelect.vue";
+import ListRefresh from "../components/ListRefresh.vue";
 import StatsCard from "../components/StatsCard.vue";
 import { channelChoices, channelName, mentionNames, roleOf } from "../guild";
 import { t } from "../i18n";
@@ -133,7 +134,8 @@ async function savePanel() {
     if (isNew.value) {
       const { panel: created } = await api<{ panel: Panel }>(`/guilds/${props.gid}/panels`, { method: "POST", body: panelBody() });
       toast(t.value.panel.created);
-      await router.replace(`/guilds/${props.gid}/panels/${created.id}`);
+      // App keys pages by path, so this remounts the editor: ?add=1 opens the first button there.
+      await router.replace(`/guilds/${props.gid}/panels/${created.id}?add=1`);
       editing.value = "new";
     } else {
       const moved = panel.value!.channel_id !== form.channelId;
@@ -231,7 +233,10 @@ const uniqueRoles = (b: Button) => [...new Set(b.codes.map((c) => c.role_id))];
             <p v-if="panel && !panel.message_id" class="notice small">{{ t.panel.draft }}</p>
             <div class="field">
               <label for="p-channel">{{ isNew ? t.panel.channelNew : t.common.channel }}</label>
-              <SearchSelect id="p-channel" v-model="form.channelId" :groups="postable" />
+              <div class="with-refresh">
+                <SearchSelect id="p-channel" v-model="form.channelId" :groups="postable" />
+                <ListRefresh :d="d" />
+              </div>
               <p v-if="panel?.message_id && form.channelId !== panel.channel_id" class="help">{{ t.panel.channelMoved }}</p>
             </div>
             <div class="field">

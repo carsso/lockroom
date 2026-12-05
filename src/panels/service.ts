@@ -14,7 +14,7 @@ import { config } from "../config.js";
 import { sql } from "../db.js";
 import { COLORS, renderPanel } from "../discord/components.js";
 import { channelPermissions, has, highestRolePosition, memberPermissions, P } from "../discord/permissions.js";
-import { apiErrorCode, avatarUrl, botMember, botUser, botUserId, guild, guildChannels, guildRoles, invalidate, rest } from "../discord/rest.js";
+import { apiErrorCode, botMember, botUserId, guild, guildChannels, guildRoles, invalidate, memberAvatarUrl, rest } from "../discord/rest.js";
 import { langOf, tr, tx, type Lang, type Text } from "../i18n.js";
 import { checkLegacyHash, codesMatch, decryptCode, encryptCode } from "./password.js";
 import * as store from "./store.js";
@@ -191,6 +191,9 @@ async function checkActorChannel(guildId: string, channel: APIChannel, actor: Ac
   }
 }
 
+/** Owner, Administrator or bot owner: the only ones who may erase a server's data. */
+export const isGuildAdmin = async (guildId: string, actor: Actor) => (await authority(guildId, actor)).all;
+
 /**
  * Whether the actor may see, change or delete existing codes: the same rules as when
  * picking the role and the channel. A role Lockroom created without permissions is free.
@@ -353,7 +356,7 @@ export async function publishPanel(panelId: string, opts: { repost?: boolean; fo
       const { id, token } = await panelWebhook(panel);
       const query = new URLSearchParams({ wait: "true", with_components: "true" });
       return (await rest.post(Routes.webhook(id, token), {
-        body: { ...body, username: name, avatar_url: avatarUrl(await botUser()) },
+        body: { ...body, username: name, avatar_url: memberAvatarUrl(panel.guild_id, await botMember(panel.guild_id)) },
         query,
         auth: false,
       })) as APIMessage;
@@ -439,6 +442,37 @@ export async function setBotNickname(guildId: string, nick: string | null): Prom
   invalidate(`guild:${guildId}:bot`);
 }
 
+export const MAX_AVATAR_BYTES = 4 * 1024 * 1024;
+
+/** Image type from its first bytes: the declared MIME type isn't trusted. */
+function imageType(bytes: Buffer): string | null {
+  if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "png";
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "jpeg";
+  if (bytes.subarray(0, 4).toString("latin1") === "GIF8") return "gif";
+  if (bytes.subarray(0, 4).toString("latin1") === "RIFF" && bytes.subarray(8, 12).toString("latin1") === "WEBP") return "webp";
+  return null;
+}
+
+/** Bot avatar on one server, from a data: URL; null restores the global avatar. Not stored by Lockroom. */
+export async function setBotAvatar(guildId: string, dataUrl: string | null): Promise<void> {
+  let avatar: string | null = null;
+  if (dataUrl) {
+    const m = /^data:image\/[a-z+.-]+;base64,([A-Za-z0-9+/]+={0,2})$/.exec(dataUrl);
+    const bytes = m ? Buffer.from(m[1]!, "base64") : Buffer.alloc(0);
+    const type = imageType(bytes);
+    if (!type) throw new UserError(tx("The avatar must be a PNG, JPEG, GIF or WebP image.", "L'avatar doit être une image PNG, JPEG, GIF ou WebP."));
+    if (bytes.length > MAX_AVATAR_BYTES) throw new UserError(tx("The avatar is too large (4 MB max).", "L'avatar est trop lourd (4 Mo maximum)."));
+    avatar = `data:image/${type};base64,${bytes.toString("base64")}`;
+  }
+  try {
+    await rest.patch(Routes.guildMember(guildId, "@me"), { body: { avatar }, reason: "Lockroom: bot avatar changed from the dashboard" });
+  } catch (err) {
+    if (apiErrorCode(err) === 50035) throw new UserError(tx("Discord refused this image.", "Discord a refusé cette image."));
+    throw err;
+  }
+  invalidate(`guild:${guildId}:bot`);
+}
+
 export async function createPanel(guildId: string, input: PanelInput): Promise<Panel> {
   await checkPanelChannel(guildId, input.channelId);
   const title = clean(input.title, 200);
@@ -473,13 +507,21 @@ export async function updatePanel(panel: Panel, input: PanelInput): Promise<Pane
   return publishPanel(panel.id);
 }
 
-/** Deletes the message, the buttons and their codes (restoring channels and dedicated roles). */
+/** Deletes the message, the buttons and their codes. Roles and channel permissions stay, so members keep access. */
 export async function deletePanel(panel: Panel, actor: Actor): Promise<void> {
   const codes = [...(await store.panelCodes(panel.id)).values()].flat();
   await checkCodesAccess(codes, actor);
-  for (const code of codes) await cleanupCode(code);
   await deletePanelMessage(panel);
   await sql`delete from panels where id = ${panel.id}`;
+}
+
+/**
+ * Erases everything Lockroom keeps for a server. With the bot still there, panels are removed
+ * first (messages deleted; roles and channel permissions left in place).
+ */
+export async function eraseGuild(guildId: string, actor: Actor, botPresent: boolean): Promise<void> {
+  if (botPresent) for (const panel of await store.guildPanels(guildId)) await deletePanel(panel, actor);
+  await sql`delete from guilds where id = ${guildId}`;
 }
 
 export async function reorderButtons(panel: Panel, buttonIds: string[]): Promise<void> {
@@ -552,7 +594,6 @@ export async function updateButton(button: Button, input: ButtonInput): Promise<
 export async function deleteButton(button: Button, actor: Actor): Promise<void> {
   const codes = await store.buttonCodes(button.id);
   await checkCodesAccess(codes, actor);
-  for (const code of codes) await cleanupCode(code);
   await sql`delete from buttons where id = ${button.id}`;
   await publishPanel(button.panel_id).catch(() => {});
 }
@@ -597,15 +638,16 @@ export async function createCode(button: Button, input: CodeInput, actor: Actor,
 
   const [code] = await sql<Code[]>`
     insert into codes (guild_id, button_id, name, role_id, role_managed, channel_id, manage_permissions,
-      welcome_message, announce_unlocks, password_enc, created_by)
+      welcome_message, announce_unlocks, password_enc)
     values (${button.guild_id}, ${button.id}, ${name}, ${roleId}, ${roleManaged}, ${channelId}, ${manage},
-      ${clean(input.welcomeMessage, 1500)}, ${input.announceUnlocks ?? false}, ${encrypt(password)}, ${actor.id})
+      ${clean(input.welcomeMessage, 1500)}, ${input.announceUnlocks ?? false}, ${encrypt(password)})
     returning *`;
 
   try {
     await applyPermissions(code!);
   } catch (err) {
-    await cleanupCode(code!, { keepRole: !roleManaged }).catch(() => {});
+    // Nobody has the role yet: a role created for this code can go.
+    await rollbackCode(code!).catch(() => {});
     await sql`delete from codes where id = ${code!.id}`;
     throw err;
   }
@@ -624,7 +666,6 @@ export async function updateCode(code: Code, input: CodeInput, actor: Actor): Pr
   if (channelChanged || roleChanged) await checkCodeChannel(code.guild_id, channelId, manage, actor);
 
   if (channelChanged || roleChanged) await removePermissions(code);
-  if (roleChanged && code.role_managed) await rest.delete(Routes.guildRole(code.guild_id, code.role_id)).catch(() => {});
 
   const password = (input.password ?? "").trim();
   const [updated] = await sql<Code[]>`
@@ -643,11 +684,14 @@ export async function updateCode(code: Code, input: CodeInput, actor: Actor): Pr
   return updated!;
 }
 
-/** Restores the channel and deletes the dedicated role; the row itself is left to the caller. */
-async function cleanupCode(code: Code, opts: { keepRole?: boolean } = {}): Promise<void> {
+/**
+ * Undoes a code whose creation failed: nobody has its role yet, so the channel and a role made for it
+ * can go. Deleting a code never does this: roles and channel permissions stay, members keep access.
+ */
+async function rollbackCode(code: Code): Promise<void> {
   await removePermissions(code).catch((err) => logError("removePermissions failed", err));
-  if (code.role_managed && !opts.keepRole) {
-    await rest.delete(Routes.guildRole(code.guild_id, code.role_id), { reason: "Lockroom: code deleted" }).catch(() => {});
+  if (code.role_managed) {
+    await rest.delete(Routes.guildRole(code.guild_id, code.role_id), { reason: "Lockroom: code creation failed" }).catch(() => {});
     invalidate(`guild:${code.guild_id}:roles`);
   }
 }
@@ -658,7 +702,6 @@ export async function deleteCode(code: Code, actor: Actor): Promise<void> {
   if (n <= 1) {
     throw new UserError(tx("A button needs at least one code. Delete the button instead.", "Un bouton a besoin d'au moins un code. Supprime plutôt le bouton."));
   }
-  await cleanupCode(code);
   await sql`delete from codes where id = ${code.id}`;
 }
 
@@ -689,17 +732,6 @@ export async function removeRole(code: Code, userId: string, reason: string): Pr
     if (apiErrorCode(err) === 10007) return; // member left
     roleError(err, code, false);
   });
-}
-
-/** Removes the role from everyone who got it with this code. */
-export async function revokeAll(code: Code, by: Actor & { name: string }): Promise<number> {
-  await checkCodesAccess([code], by);
-  const users = await store.holders(code.id);
-  for (const userId of users) {
-    await removeRole(code, userId, `Lockroom: role removed by ${by.name}`);
-    await store.recordEvent(code.button_id, code.id, userId, "", "revoke");
-  }
-  return users.length;
 }
 
 // ---------- Notifications ----------

@@ -21,7 +21,7 @@ A button usually has one code. Give it several codes and the code typed decides 
 - Stats per server, panel and button, on the dashboard and with `/lockroom stats`.
 - Codes are encrypted, and server admins can read them back.
 - Case, accents and extra spaces are ignored by default. Too many incorrect codes trigger a short lockout.
-- Lockroom can set the channel permissions itself and restore them when the code is deleted.
+- Lockroom can set the channel permissions itself. Deleting a code leaves them, and the roles, in place: members keep their access.
 - English and French. Each member gets replies in their Discord language.
 - Custom bot name per server, and per panel.
 
@@ -45,6 +45,8 @@ You need Docker and a Discord application from the [Developer Portal](https://di
 
    Two secrets must be generated before the first start: `ENCRYPTION_KEY` (`openssl rand -base64 32`) and `POSTGRES_PASSWORD` (`openssl rand -hex 24`). Compose refuses to start without `POSTGRES_PASSWORD`.
 
+   Fill the `LEGAL_*` variables too: they feed the legal notice and privacy page at `/legal`, which you can also give Discord as the app's privacy policy and terms URLs.
+
 3. Put an HTTPS reverse proxy in front of `127.0.0.1:8083`, then open `https://<your-domain>` and add Lockroom to a server.
 
 In the server settings, Lockroom's role must sit above the roles it hands out.
@@ -67,6 +69,19 @@ All of them need the Manage Server permission. French clients see French command
 
 - [Migrate from easy-roles](docs/migrate-from-easy-roles.md)
 - Development: `npm install`, then `npm run dev` (API and bot) and `npm run dev:web` (dashboard). Discord must reach `/interactions`, so use an HTTPS tunnel locally.
+
+## Tests
+
+`npm run test:web` runs the dashboard tests. `npm test` runs the server tests against a fake Discord API. Tests that touch the database need a throwaway Postgres; they are skipped without one:
+
+```bash
+docker run -d --rm --name lockroom-test-pg -e POSTGRES_PASSWORD=test -p 127.0.0.1:55432:5432 --tmpfs /var/lib/postgresql/data postgres:17-alpine
+TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55432/postgres npm test
+```
+
+The tests empty that database. Never point `TEST_DATABASE_URL` at real data.
+
+`npm run typecheck` checks the server, the tests and the dashboard. CI runs all of it on every push and pull request, plus a Docker build.
 
 ## License
 

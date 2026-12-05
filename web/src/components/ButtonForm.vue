@@ -8,6 +8,7 @@ import ConfirmButton from "./ConfirmButton.vue";
 import type { PreviewButton } from "./DiscordMessage.vue";
 import RoleChip from "./RoleChip.vue";
 import SearchSelect from "./SearchSelect.vue";
+import ListRefresh from "./ListRefresh.vue";
 import StatsBlock from "./StatsBlock.vue";
 
 export type ButtonDraft = PreviewButton & { caseSensitive: boolean };
@@ -29,7 +30,6 @@ interface CodeDraft {
   managePermissions: boolean;
   welcomeMessage: string;
   announceUnlocks: boolean;
-  holders: number;
   removed: boolean;
 }
 
@@ -85,7 +85,6 @@ function newCode(): CodeDraft {
     managePermissions: true,
     welcomeMessage: "",
     announceUnlocks: false,
-    holders: 0,
     removed: false,
   };
 }
@@ -106,13 +105,12 @@ function fromCode(c: Code & { code: string | null }): CodeDraft {
     managePermissions: c.manage_permissions,
     welcomeMessage: c.welcome_message ?? "",
     announceUnlocks: c.announce_unlocks,
-    holders: c.holders,
     removed: false,
   };
 }
 
 // Dirty tracking ignores UI-only fields.
-const snapshot = () => JSON.stringify({ form, codes: codes.value.map(({ key, holders, ...rest }) => rest) });
+const snapshot = () => JSON.stringify({ form, codes: codes.value.map(({ key, ...rest }) => rest) });
 const initial = ref("");
 const dirty = computed(() => snapshot() !== initial.value);
 defineExpose({ dirty });
@@ -252,19 +250,6 @@ async function copyCode(c: CodeDraft) {
   }
 }
 
-async function revoke(c: CodeDraft) {
-  busy.value = `revoke-${c.key}`;
-  try {
-    const { revoked } = await api<{ revoked: number }>(`/codes/${c.id}/revoke`, { method: "POST", body: {} });
-    c.holders = 0;
-    toast(t.value.code.revoked(revoked));
-  } catch (err) {
-    toastError(err);
-  } finally {
-    busy.value = "";
-  }
-}
-
 async function removeButton() {
   busy.value = "delete";
   try {
@@ -361,7 +346,10 @@ const EVENT_ICONS: Record<Event["kind"], string> = { unlock: "✓", fail: "✕",
           </div>
           <div class="field">
             <label :for="fid('channel', c.key)">{{ t.code.channel }}</label>
-            <SearchSelect :id="fid('channel', c.key)" v-model="c.channelId" :groups="channelOptions" :none="t.code.noChannel" />
+            <div class="with-refresh">
+              <SearchSelect :id="fid('channel', c.key)" v-model="c.channelId" :groups="channelOptions" :none="t.code.noChannel" />
+              <ListRefresh :d="d" />
+            </div>
           </div>
         </div>
         <label v-if="c.channelId" class="toggle">
@@ -379,13 +367,10 @@ const EVENT_ICONS: Record<Event["kind"], string> = { unlock: "✓", fail: "✕",
             <button type="button" :class="{ on: c.roleMode === 'new' }" :disabled="!!c.id" @click="c.roleMode = 'new'">{{ t.code.roleNew }}</button>
             <button type="button" :class="{ on: c.roleMode === 'existing' }" @click="c.roleMode = 'existing'">{{ t.code.roleExisting }}</button>
           </div>
-          <SearchSelect
-            v-if="c.roleMode === 'existing'"
-            v-model="c.roleId"
-            :groups="roleChoices(d.roles, c.roleId)"
-            :placeholder="t.code.pickRole"
-            :aria-label="t.code.role"
-          />
+          <div v-if="c.roleMode === 'existing'" class="with-refresh">
+            <SearchSelect v-model="c.roleId" :groups="roleChoices(d.roles, c.roleId)" :placeholder="t.code.pickRole" :aria-label="t.code.role" />
+            <ListRefresh :d="d" />
+          </div>
           <p v-else class="help">{{ t.code.roleNewHelp(c.name || form.label || t.code.roleNameFallback) }}</p>
           <p v-if="c.id && c.roleManaged" class="help">{{ t.code.current }} <RoleChip :role="roleOf(d, c.roleId)" /> {{ t.code.createdByLockroom }}</p>
         </div>
@@ -408,13 +393,6 @@ const EVENT_ICONS: Record<Event["kind"], string> = { unlock: "✓", fail: "✕",
           </div>
         </details>
 
-        <div v-if="c.id" class="danger-row">
-          <div>
-            <strong>{{ t.code.revokeTitle }}</strong>
-            <p class="help">{{ t.code.holders(c.holders) }}. {{ t.code.revokeHelp }}</p>
-          </div>
-          <ConfirmButton :label="t.code.revokeButton" :busy="busy === `revoke-${c.key}`" danger @confirm="revoke(c)" />
-        </div>
         </template>
       </div>
       <button type="button" class="add" @click="codes.push(newCode())">{{ t.button.addCode }}</button>
@@ -467,7 +445,7 @@ const EVENT_ICONS: Record<Event["kind"], string> = { unlock: "✓", fail: "✕",
           <li v-for="(e, i) in events.slice(0, 30)" :key="i" :class="e.kind">
             <span class="ev-icon">{{ EVENT_ICONS[e.kind] }}</span>
             <span>
-              <strong>{{ e.username || e.user_id }}</strong> · {{ t.button.events[e.kind] }}<span v-if="codeName(e.code_id)" class="faint"> · {{ codeName(e.code_id) }}</span>
+              {{ t.button.events[e.kind] }}<span v-if="codeName(e.code_id)" class="faint"> · {{ codeName(e.code_id) }}</span>
             </span>
             <time class="faint" :datetime="e.created_at">{{ relative(e.created_at) }}</time>
           </li>

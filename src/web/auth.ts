@@ -25,7 +25,7 @@ const STATE_COOKIE = "lr_oauth";
 const SESSION_DAYS = 7;
 // Past this age, a guild list Discord can't refresh no longer grants access.
 const GUILDS_MAX_AGE_MS = 30 * 60_000;
-const API = "https://discord.com/api/v10";
+const API = `${config.discordApi}/v10`;
 const redirectUri = `${config.publicUrl}/auth/callback`;
 
 const BOT_PERMISSIONS = REQUIRED_PERMISSIONS.reduce((all, p) => all | p.flag, 0n);
@@ -143,6 +143,13 @@ auth.post("/logout", async (c) => {
   deleteCookie(c, SESSION_COOKIE, { path: "/" });
   return c.json({ ok: true });
 });
+
+/** Ends every session of a user (all devices) and revokes their Discord tokens. */
+export async function endAllSessions(c: Context, userId: string): Promise<void> {
+  const rows = await sql<{ access_token: string }[]>`delete from sessions where user_id = ${userId} returning access_token`;
+  for (const row of rows) void revokeToken(row.access_token);
+  deleteCookie(c, SESSION_COOKIE, { path: "/" });
+}
 
 auth.get("/invite", (c) => {
   const url = new URL("https://discord.com/oauth2/authorize");

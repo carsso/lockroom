@@ -10,7 +10,7 @@ import {
 } from "discord-api-types/v10";
 import { config } from "../config.js";
 
-export const rest = new REST({ version: "10" }).setToken(config.token);
+export const rest = new REST({ version: "10", api: config.discordApi }).setToken(config.token);
 
 export const botUserId = config.appId;
 
@@ -28,6 +28,9 @@ async function cached<T>(key: string, ttlMs: number, load: () => Promise<T>): Pr
   cache.set(key, { at: Date.now(), value });
   return value;
 }
+
+/** Tests only: forget everything cached. */
+export const clearCache = () => cache.clear();
 
 export function invalidate(prefix: string): void {
   for (const key of cache.keys()) if (key.startsWith(prefix)) cache.delete(key);
@@ -85,6 +88,13 @@ export function avatarUrl(user: APIUser): string {
   return user.avatar
     ? `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png?size=256`
     : `https://cdn.discordapp.com/embed/avatars/${Number(BigInt(user.id) >> 22n) % 6}.png`;
+}
+
+/** The bot's avatar on one server, falling back to its global one. */
+export function memberAvatarUrl(guildId: string, member: APIGuildMember): string {
+  return member.avatar && member.user
+    ? `https://cdn.discordapp.com/guilds/${guildId}/users/${member.user.id}/avatars/${member.avatar}.png?size=256`
+    : avatarUrl(member.user);
 }
 
 export function guildIconUrl(guildId: string, icon: string | null | undefined): string | null {

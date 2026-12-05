@@ -189,10 +189,6 @@ async function within(
     : { type: InteractionResponseType.DeferredMessageUpdate };
 }
 
-function displayName(member: APIInteractionGuildMember): string {
-  return member.nick ?? member.user.global_name ?? member.user.username;
-}
-
 type ModalField = { custom_id: string; value?: unknown; values?: unknown };
 
 function modalFields(i: APIModalSubmitInteraction): ModalField[] {
@@ -338,7 +334,7 @@ async function onComponent(i: APIMessageComponentInteraction): Promise<APIIntera
     }
     return within(i, "update", async () => {
       await service.removeRole(code, member.user.id, "Lockroom: role removed by the member");
-      await store.recordEvent(button.id, code.id, member.user.id, displayName(member), "release");
+      await store.recordEvent(button.id, code.id, member.user.id, "release");
       void service.notify(button, code, member.user.id, "release");
       return card(COLORS.muted, c.t(`### Role removed\nRole <@&${code.role_id}> removed.`, `### Rôle retiré\nRôle <@&${code.role_id}> retiré.`));
     });
@@ -384,7 +380,6 @@ async function onCodeSubmit(i: APIModalSubmitInteraction, button: Button, member
   if (!button.enabled) return ephemeral(errorCard(c.disabled));
   const input = modalValue(i, "code");
   const userId = member.user.id;
-  const name = displayName(member);
 
   return within(i, "new", async () => {
     const codes = await store.buttonCodes(button.id);
@@ -394,10 +389,10 @@ async function onCodeSubmit(i: APIModalSubmitInteraction, button: Button, member
       if (state.blockedUntil) return { kind: "blocked", until: state.blockedUntil, lockedNow: false } as const;
       const matches = await service.matchingCodes(button, codes, input);
       if (matches.length) return { kind: "match", matches } as const;
-      await store.recordEvent(button.id, null, userId, name, "fail", tx);
+      await store.recordEvent(button.id, null, userId, "fail", tx);
       const fails = state.fails + 1;
       if (fails < button.max_attempts) return { kind: "fail", fails } as const;
-      await store.recordEvent(button.id, null, userId, name, "cooldown", tx);
+      await store.recordEvent(button.id, null, userId, "cooldown", tx);
       return { kind: "blocked", until: new Date(Date.now() + button.cooldown_seconds * 1000), lockedNow: true } as const;
     });
 
@@ -424,7 +419,7 @@ async function onCodeSubmit(i: APIModalSubmitInteraction, button: Button, member
         continue;
       }
       await service.grantRole(code, userId);
-      await store.recordEvent(button.id, code.id, userId, name, "unlock");
+      await store.recordEvent(button.id, code.id, userId, "unlock");
       void service.notify(button, code, userId, "unlock");
       granted.push(code);
     }
@@ -563,8 +558,8 @@ function confirmCard(title: string, notes: string[], okId: string, cancelId: str
 function cleanupNotes(codes: Code[], lang: Lang): string[] {
   const t = tr(lang);
   return [
-    codes.some((x) => x.role_managed) ? t("Roles created by Lockroom will be deleted.", "Les rôles créés par Lockroom seront supprimés.") : "",
-    codes.some((x) => x.manage_permissions) ? t("Channel permissions will be restored.", "Les permissions des salons seront restaurées.") : "",
+    t("Roles stay: members keep them.", "Les rôles restent : les membres les gardent."),
+    codes.some((x) => x.manage_permissions) ? t("Channel permissions stay as they are.", "Les permissions des salons restent telles quelles.") : "",
   ];
 }
 
@@ -655,7 +650,6 @@ const count = (n: number, lang: Lang, en: [string, string], fr: [string, string]
 function summary(s: store.Stats, lang: Lang): string[] {
   const t = tr(lang);
   return [
-    t(`Members with a role: ${bold(s.members)}`, `Membres avec un rôle : ${bold(s.members)}`),
     t(
       `Roles assigned: ${bold(s.assigned_7d)} in 7 days · ${bold(s.assigned_30d)} in 30 days · ${bold(s.assigned_all)} in total`,
       `Rôles attribués : ${bold(s.assigned_7d)} sur 7 jours · ${bold(s.assigned_30d)} sur 30 jours · ${bold(s.assigned_all)} au total`,
@@ -672,7 +666,6 @@ function buttonLine(b: store.ButtonStatsRow, lang: Lang): string {
   const off = b.enabled ? "" : t(" · disabled", " · désactivé");
   return [
     `**${b.label}**${off}`,
-    count(b.members, lang, ["member", "members"], ["membre", "membres"]),
     t(`${bold(b.assigned_30d)} assigned in 30 days`, `${bold(b.assigned_30d)} attribués sur 30 jours`),
     t(`${bold(b.fails_7d)} incorrect in 7 days`, `${bold(b.fails_7d)} incorrects sur 7 jours`),
   ].join(" · ");
@@ -732,7 +725,6 @@ async function buttonStatsView(button: Button, lang: Lang): Promise<APIInteracti
     ...rows.map((r, n) =>
       [
         `• **${r.name ?? `Code ${n + 1}`}** → <@&${r.role_id}>`,
-        count(r.members, lang, ["member", "members"], ["membre", "membres"]),
         t(`${bold(r.assigned_30d)} assigned in 30 days`, `${bold(r.assigned_30d)} attribués sur 30 jours`),
         t(`last ${ago(r.last_assigned, lang)}`, `dernier ${ago(r.last_assigned, lang)}`),
       ].join(" · "),
@@ -743,13 +735,13 @@ async function buttonStatsView(button: Button, lang: Lang): Promise<APIInteracti
     for (const e of events) {
       const role = e.code_id && roleOf.get(e.code_id) ? `<@&${roleOf.get(e.code_id)}>` : t("a role", "un rôle");
       const what = {
-        unlock: t(`got ${role}`, `a reçu ${role}`),
-        release: t(`removed ${role}`, `a retiré ${role}`),
-        revoke: t(`lost ${role} (removed by an admin)`, `a perdu ${role} (retiré par un admin)`),
+        unlock: t(`${role} assigned`, `${role} attribué`),
+        release: t(`${role} removed by the member`, `${role} retiré par le membre`),
+        revoke: t(`${role} removed by an admin`, `${role} retiré par un admin`),
         fail: t("incorrect code", "code incorrect"),
         cooldown: t("lockout", "blocage"),
       }[e.kind];
-      lines.push(`-# ${ago(e.created_at, lang)} <@${e.user_id}> ${what}`);
+      lines.push(`-# ${ago(e.created_at, lang)} · ${what}`);
     }
   }
   return card(COLORS.info, truncate(lines.join("\n"), 3800), [button_(ids.pm("viewbtn", button.id), common(lang).back)]);

@@ -7,7 +7,6 @@ import { toastError } from "../toast";
 import RoleChip from "./RoleChip.vue";
 
 interface Stats {
-  members: number;
   assigned_7d: number;
   assigned_30d: number;
   assigned_all: number;
@@ -27,7 +26,6 @@ interface ButtonRow {
   panel_id: string;
   label: string;
   enabled: boolean;
-  members: number;
   assigned_30d: number;
   fails_7d: number;
 }
@@ -35,7 +33,6 @@ interface CodeRow {
   id: string;
   name: string | null;
   role_id: string;
-  members: number;
   assigned_30d: number;
   last_assigned: string | null;
 }
@@ -44,11 +41,15 @@ const props = defineProps<{ path: string; d: GuildDetail; kind: "guild" | "panel
 
 const data = ref<{ stats: Stats; daily: Day[]; buttons?: ButtonRow[]; codes?: CodeRow[] } | null>(null);
 
+let seq = 0;
 async function load() {
+  const mine = ++seq;
   try {
-    data.value = await api(props.path);
+    const res = await api<NonNullable<typeof data.value>>(props.path);
+    // A slower answer for a previous path must not overwrite the current one.
+    if (mine === seq) data.value = res;
   } catch (err) {
-    toastError(err);
+    if (mine === seq) toastError(err);
   }
 }
 watch(() => props.path, load, { immediate: true });
@@ -72,7 +73,7 @@ const hover = ref<{ chart: string; i: number } | null>(null);
 
 const rows = computed(() => {
   const list = [...(data.value?.buttons ?? [])];
-  return props.kind === "guild" ? list.sort((a, b) => b.assigned_30d - a.assigned_30d || b.members - a.members) : list;
+  return props.kind === "guild" ? list.sort((a, b) => b.assigned_30d - a.assigned_30d) : list;
 });
 const panelTitle = (id: string) => props.d.panels.find((p) => p.id === id)?.title ?? "";
 </script>
@@ -83,9 +84,8 @@ const panelTitle = (id: string) => props.d.panels.find((p) => p.id === id)?.titl
     <template v-else>
       <div class="tiles">
         <div class="tile">
-          <span class="tile-label">{{ t.stats.members }}</span>
-          <strong class="tile-value">{{ s.members }}</strong>
-          <span class="tile-sub">{{ t.stats.lastAssigned(relative(s.last_assigned)) }}</span>
+          <span class="tile-label">{{ t.stats.lastAssigned }}</span>
+          <strong class="tile-value">{{ relative(s.last_assigned) }}</strong>
         </div>
         <div class="tile">
           <span class="tile-label">{{ t.stats.assigned30 }}</span>
@@ -134,7 +134,6 @@ const panelTitle = (id: string) => props.d.panels.find((p) => p.id === id)?.titl
           <thead>
             <tr>
               <th>{{ t.stats.colButton }}</th>
-              <th class="num">{{ t.stats.colMembers }}</th>
               <th class="num">{{ t.stats.colAssigned }}</th>
               <th class="num">{{ t.stats.colFails }}</th>
             </tr>
@@ -146,7 +145,6 @@ const panelTitle = (id: string) => props.d.panels.find((p) => p.id === id)?.titl
                 <span v-if="!r.enabled" class="faint"> · {{ t.stats.disabled }}</span>
                 <span v-if="kind === 'guild'" class="faint small"> · {{ panelTitle(r.panel_id) }}</span>
               </td>
-              <td class="num">{{ r.members }}</td>
               <td class="num">{{ r.assigned_30d }}</td>
               <td class="num">{{ r.fails_7d }}</td>
             </tr>
@@ -160,7 +158,6 @@ const panelTitle = (id: string) => props.d.panels.find((p) => p.id === id)?.titl
             <tr>
               <th>{{ t.stats.colCode }}</th>
               <th>{{ t.stats.colRole }}</th>
-              <th class="num">{{ t.stats.colMembers }}</th>
               <th class="num">{{ t.stats.colAssigned }}</th>
               <th class="num">{{ t.stats.colLast }}</th>
             </tr>
@@ -169,7 +166,6 @@ const panelTitle = (id: string) => props.d.panels.find((p) => p.id === id)?.titl
             <tr v-for="(r, n) in data!.codes" :key="r.id">
               <td class="strong">{{ r.name || t.code.title(n + 1) }}</td>
               <td><RoleChip :role="roleOf(d, r.role_id)" /></td>
-              <td class="num">{{ r.members }}</td>
               <td class="num">{{ r.assigned_30d }}</td>
               <td class="num faint">{{ relative(r.last_assigned) }}</td>
             </tr>

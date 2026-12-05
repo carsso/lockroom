@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { api, guildIcon, initials, session, type GuildSummary } from "../api";
 import { t } from "../i18n";
 import { reloadOnReturn } from "../invite";
+import GuildData from "../components/GuildData.vue";
 import { toastError } from "../toast";
 
 const data = ref<{ mine: GuildSummary[]; others: GuildSummary[] } | null>(null);
@@ -16,6 +17,7 @@ async function load(refresh = false) {
 }
 onMounted(() => load());
 const invited = reloadOnReturn(() => load(true));
+const left = computed(() => data.value?.mine.filter((g) => g.leftData) ?? []);
 </script>
 
 <template>
@@ -36,10 +38,7 @@ const invited = reloadOnReturn(() => load(true));
           :is="g.botPresent ? 'RouterLink' : 'a'"
           v-for="g in data.mine"
           :key="g.id"
-          :to="g.botPresent ? `/guilds/${g.id}` : undefined"
-          :href="g.botPresent ? undefined : `/auth/invite?guild_id=${g.id}`"
-          :target="g.botPresent ? undefined : '_blank'"
-          :rel="g.botPresent ? undefined : 'noopener'"
+          v-bind="g.botPresent ? { to: `/guilds/${g.id}` } : { href: `/auth/invite?guild_id=${g.id}`, target: '_blank', rel: 'noopener' }"
           @click="g.botPresent || invited()"
           class="guild card"
           :class="{ absent: !g.botPresent }"
@@ -53,6 +52,19 @@ const invited = reloadOnReturn(() => load(true));
           </span>
         </component>
       </div>
+
+      <template v-if="left.length">
+        <h2 class="section-title">{{ t.guildData.leftTitle }}</h2>
+        <p class="muted">{{ t.guildData.leftHelp }}</p>
+        <section v-for="g in left" :key="g.id" class="card left">
+          <div class="left-head">
+            <img v-if="guildIcon(g)" :src="guildIcon(g)!" alt="" class="icon small-icon" />
+            <span v-else class="icon small-icon fallback">{{ initials(g.name) }}</span>
+            <strong>{{ g.name }}</strong>
+          </div>
+          <GuildData :guild-id="g.id" :bot-present="false" :can-erase="!!g.admin" @erased="load()" />
+        </section>
+      </template>
 
       <template v-if="data.others.length">
         <h2 class="section-title">{{ t.home.others }} <span class="pill pill-accent">{{ t.home.owner }}</span></h2>
@@ -102,6 +114,21 @@ const invited = reloadOnReturn(() => load(true));
   opacity: 0.72;
   border-style: dashed;
   box-shadow: none;
+}
+.left {
+  padding: 18px 20px;
+  display: grid;
+  gap: 14px;
+}
+.left-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.small-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
 }
 .guild.absent:hover {
   opacity: 1;

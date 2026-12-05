@@ -13,6 +13,9 @@ export interface GuildSummary {
   icon: string | null;
   botPresent: boolean;
   buttons: number;
+  /** Bot gone, data still stored. */
+  leftData?: boolean;
+  admin?: boolean;
 }
 
 export interface Channel {
@@ -61,7 +64,6 @@ export interface Code {
   /** The viewer can't manage this code (role or channel above their permissions). */
   locked?: boolean;
   imported_from: string | null;
-  holders: number;
   last_unlock: string | null;
 }
 
@@ -85,7 +87,7 @@ export interface Button {
 
 export interface GuildDetail {
   guild: { id: string; name: string; icon: string | null; lang: Lang };
-  bot: { manageRoles: boolean; topRolePosition: number; nick: string | null; username: string; avatarUrl: string; missing: string[]; inviteUrl: string };
+  bot: { manageRoles: boolean; topRolePosition: number; nick: string | null; username: string; avatarUrl: string; customAvatar: boolean; missing: string[]; inviteUrl: string };
   channels: Channel[];
   roles: Role[];
   settings: { log_channel_id: string | null; language: Lang | null };
@@ -94,8 +96,6 @@ export interface GuildDetail {
 }
 
 export interface Event {
-  user_id: string;
-  username: string;
   kind: "unlock" | "fail" | "cooldown" | "release" | "revoke";
   code_id: string | null;
   created_at: string;
@@ -127,7 +127,7 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) {
     session.me = null;
-    if (!location.pathname.startsWith("/login")) location.href = `/login?next=${encodeURIComponent(location.pathname)}`;
+    if (!location.pathname.startsWith("/login")) location.href = `/login?next=${encodeURIComponent(location.pathname + location.search + location.hash)}`;
   }
   if (!res.ok) throw new ApiError(res.status, data.error ?? t.value.common.error(res.status), data.fix);
   return data as T;

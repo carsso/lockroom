@@ -7,19 +7,24 @@ export interface MentionNames {
 
 /** The subset of Discord markdown Lockroom messages use. Input is escaped first. */
 export function discordMarkdown(text: string, names: MentionNames = {}, fallback = { channel: "channel", role: "role" }): string {
-  const inline = (s: string) =>
-    escape(s)
+  const inline = (s: string) => {
+    // Code spans are set aside first: Discord formats nothing inside them.
+    const spans: string[] = [];
+    return escape(s)
+      .replace(/`([^`]+)`/g, (_, code: string) => `\u0000${spans.push(code) - 1}\u0000`)
       .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
       .replace(/(^|[^*])\*(?!\s)(.+?)\*/g, "$1<em>$2</em>")
       .replace(/__(.+?)__/g, "<u>$1</u>")
-      .replace(/`([^`]+)`/g, "<code>$1</code>")
       .replace(/&lt;#(\d+)&gt;/g, (_, id) => `<span class="mention">#${escape(names.channels?.[id] ?? fallback.channel)}</span>`)
       .replace(/&lt;@&amp;(\d+)&gt;/g, (_, id) => {
         const role = names.roles?.[id];
-        const style = role?.color ? ` style="--role:#${role.color.toString(16).padStart(6, "0")}"` : "";
+        const color = Number(role?.color);
+        const style = Number.isInteger(color) && color > 0 ? ` style="--role:#${color.toString(16).padStart(6, "0")}"` : "";
         return `<span class="mention role"${style}>@${escape(role?.name ?? fallback.role)}</span>`;
       })
-      .replace(/&lt;a?:(\w+):\d+&gt;/g, ":$1:");
+      .replace(/&lt;a?:(\w+):\d+&gt;/g, ":$1:")
+      .replace(/\u0000(\d+)\u0000/g, (_, n: string) => `<code>${spans[Number(n)]}</code>`);
+  };
   return text
     .split("\n")
     .map((line) => {

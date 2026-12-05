@@ -31,7 +31,7 @@ const lng = computed(() => props.lang ?? uiLang.value);
 const dt = computed(() => discordText(lng.value));
 const md = (s: string) => discordMarkdown(s, props.names, { channel: dt.value.channel, role: dt.value.role });
 // Mirrors renderPanel(): a list when some button has a text and it fits in 40 components.
-const asList = computed(() => props.buttons.some((b) => b.description) && 2 + (props.imageUrl ? 1 : 0) + props.buttons.length * 3 + 2 <= 40);
+const asList = computed(() => props.buttons.some((b) => b.description) && 1 + (props.imageUrl ? 1 : 0) + props.buttons.length * 3 + 2 <= 40);
 const STYLE_CLASS: Record<number, string> = { 1: "primary", 2: "secondary", 3: "success", 4: "danger" };
 const styleOf = (b: PreviewButton) => (b.enabled ? (STYLE_CLASS[b.style ?? 1] ?? "primary") : "secondary");
 const emoji = (e: string | null | undefined) => (e && !e.startsWith("<") ? e : e ? "◆" : "");

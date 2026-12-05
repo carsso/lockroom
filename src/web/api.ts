@@ -1,6 +1,7 @@
 import { DiscordAPIError } from "@discordjs/rest";
 import { ChannelType } from "discord-api-types/v10";
 import { Hono, type Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { sql } from "../db.js";
 import { canManageGuild, channelPermissions, has, highestRolePosition, memberPermissions, P, REQUIRED_PERMISSIONS } from "../discord/permissions.js";
 import * as discord from "../discord/rest.js";
@@ -8,7 +9,7 @@ import * as service from "../panels/service.js";
 import * as store from "../panels/store.js";
 import { langOf, tx, type Lang, type Text } from "../i18n.js";
 import { UserError, type Button, type Code, type Panel } from "../panels/types.js";
-import { canAccessGuild, isOwner, requireSession, type AppEnv } from "./auth.js";
+import { canAccessGuild, endAllSessions, isOwner, requireSession, type AppEnv } from "./auth.js";
 import { logError } from "../log.js";
 
 export const api = new Hono<AppEnv>();
@@ -65,6 +66,20 @@ async function panelAccess(c: Context<AppEnv>): Promise<Panel> {
   if (!panel) throw new HttpError(404, tx("Panel not found.", "Panneau introuvable."));
   await guildAccess(c, panel.guild_id);
   return panel;
+}
+
+/**
+ * Export and erasure of a server's data, also possible once the bot left (then judged on the
+ * session's server list). Erasing takes the owner or an Administrator.
+ */
+async function guildDataAccess(c: Context<AppEnv>, guildId: string): Promise<{ present: boolean; admin: boolean }> {
+  if (!/^\d+$/.test(guildId)) throw new HttpError(404, tx("Server not found.", "Serveur introuvable."));
+  const s = c.get("session");
+  if (!canAccessGuild(s, guildId)) throw new HttpError(403, tx("You don't manage this server.", "Tu ne gères pas ce serveur."));
+  const present = (await discord.botGuilds()).some((g) => g.id === guildId);
+  if (present) return { present, admin: await service.isGuildAdmin(guildId, actorOf(c)) };
+  const g = s.guilds.find((x) => x.id === guildId);
+  return { present, admin: isOwner(s) || !!g?.owner || (!!g && has(BigInt(g.permissions), P.Administrator)) };
 }
 
 function publicPanel(panel: Panel) {
@@ -142,6 +157,23 @@ api.get("/me", (c) => {
   return c.json({ user: { id: s.user_id, username: s.username, avatar: s.avatar }, owner: isOwner(s), csrf: s.csrf });
 });
 
+// Self-service access, export and erasure (GDPR articles 15, 17 and 20).
+api.get("/me/data", async (c) => {
+  const s = c.get("session");
+  const [sessions, events] = await Promise.all([
+    sql<{ expires_at: Date; guilds_fetched_at: Date; guilds: unknown }[]>`
+      select expires_at, guilds_fetched_at, guilds from sessions where user_id = ${s.user_id} and expires_at > now() order by expires_at desc`,
+    store.userEvents(s.user_id),
+  ]);
+  return c.json({ exported_at: new Date(), user: { id: s.user_id, username: s.username, avatar: s.avatar }, sessions, events });
+});
+
+// Failures stay until the purge (a day at most): erasing them would lift a lockout.
+api.delete("/me/data", async (c) => {
+  await endAllSessions(c, c.get("session").user_id);
+  return c.json({ ok: true });
+});
+
 api.get("/guilds", async (c) => {
   const s = c.get("session");
   if (c.req.query("refresh")) discord.refreshBotGuilds();
@@ -150,9 +182,19 @@ api.get("/guilds", async (c) => {
   const counts = new Map(
     (await sql<{ guild_id: string; n: number }[]>`select guild_id, count(*)::int as n from buttons group by guild_id`).map((r) => [r.guild_id, r.n]),
   );
+  const stored = new Set((await sql<{ id: string }[]>`select id from guilds`).map((r) => r.id));
   const mine = s.guilds
     .filter((g) => g.owner || canManageGuild(g.permissions))
-    .map((g) => ({ id: g.id, name: g.name, icon: g.icon, botPresent: present.has(g.id), buttons: counts.get(g.id) ?? 0 }));
+    .map((g) => ({
+      id: g.id,
+      name: g.name,
+      icon: g.icon,
+      botPresent: present.has(g.id),
+      buttons: counts.get(g.id) ?? 0,
+      // Bot gone but data left: offered for export and erasure on the home page.
+      leftData: !present.has(g.id) && stored.has(g.id),
+      admin: isOwner(s) || g.owner || has(BigInt(g.permissions), P.Administrator),
+    }));
   const others = isOwner(s)
     ? botGuilds
         .filter((g) => !mine.some((m) => m.id === g.id))
@@ -161,6 +203,37 @@ api.get("/guilds", async (c) => {
   const sort = (a: { botPresent: boolean; name: string }, b: { botPresent: boolean; name: string }) =>
     Number(b.botPresent) - Number(a.botPresent) || a.name.localeCompare(b.name, "fr");
   return c.json({ mine: mine.sort(sort), others: others.sort(sort) });
+});
+
+api.get("/guilds/:gid/export", async (c) => {
+  const guildId = c.req.param("gid");
+  const { present, admin } = await guildDataAccess(c, guildId);
+  if (!present && !admin) throw new HttpError(403, tx("Only the owner or an administrator can export this server's data.", "Seul le propriétaire ou un admin peut exporter les données de ce serveur."));
+  const allowed = present ? await service.codeAccess(guildId, actorOf(c)) : async () => true;
+  const [guild, panels, buttons, codes, events] = await Promise.all([
+    sql`select id, name, icon, log_channel_id, language, created_at, updated_at from guilds where id = ${guildId}`,
+    store.guildPanels(guildId),
+    store.guildButtons(guildId),
+    store.guildCodes(guildId),
+    sql`select e.button_id, e.code_id, e.kind, e.created_at from events e join buttons b on b.id = e.button_id
+        where b.guild_id = ${guildId} order by e.created_at`,
+  ]);
+  return c.json({
+    exported_at: new Date(),
+    guild: guild[0] ?? { id: guildId },
+    panels: panels.map(publicPanel),
+    buttons: buttons.map(({ fails_24h, ...b }) => b),
+    codes: await Promise.all(codes.map(async (x) => ({ ...publicCode(x), code: (await allowed(x)) ? service.readCode(x) : null }))),
+    events,
+  });
+});
+
+api.delete("/guilds/:gid/data", async (c) => {
+  const guildId = c.req.param("gid");
+  const { present, admin } = await guildDataAccess(c, guildId);
+  if (!admin) throw new HttpError(403, tx("Only the owner or an administrator can delete this server's data.", "Seul le propriétaire ou un admin peut supprimer les données de ce serveur."));
+  await service.eraseGuild(guildId, actorOf(c), present);
+  return c.json({ ok: true });
 });
 
 api.get("/guilds/:gid", async (c) => {
@@ -192,7 +265,8 @@ api.get("/guilds/:gid", async (c) => {
       topRolePosition: top,
       nick: me.nick ?? null,
       username: me.user.global_name ?? me.user.username,
-      avatarUrl: discord.avatarUrl(me.user),
+      avatarUrl: discord.memberAvatarUrl(guildId, me),
+      customAvatar: !!me.avatar,
       missing: REQUIRED_PERMISSIONS.filter((p) => !has(perms, p.flag)).map((p) => p[requestLang(c)]),
       inviteUrl: service.inviteUrl(guildId),
     },
@@ -221,7 +295,8 @@ api.get("/guilds/:gid", async (c) => {
   });
 });
 
-api.patch("/guilds/:gid/settings", async (c) => {
+// Room for a 4 MB avatar in base64.
+api.patch("/guilds/:gid/settings", bodyLimit({ maxSize: 6 * 1024 * 1024, onError: (c) => c.json({ error: "Request too large." }, 413) }), async (c) => {
   const guildId = c.req.param("gid");
   await guildAccess(c, guildId);
   const b = await json(c);
@@ -232,6 +307,7 @@ api.patch("/guilds/:gid/settings", async (c) => {
     await sql`update guilds set log_channel_id = ${logChannelId}, updated_at = now() where id = ${guildId}`;
   }
   if ("botName" in b) await service.setBotNickname(guildId, str(b, "botName") ?? null);
+  if ("botAvatar" in b) await service.setBotAvatar(guildId, str(b, "botAvatar") ?? null);
   if ("language" in b) {
     const language = b.language === "en" || b.language === "fr" ? b.language : null;
     const before = await service.guildLang(guildId);
@@ -297,7 +373,7 @@ api.get("/buttons/:id", async (c) => {
   const withHolders = await Promise.all(
     codes.map(async (x) => {
       const locked = !(await allowed(x));
-      return { ...publicCode(x), code: locked ? null : service.readCode(x), locked, holders: (await store.holders(x.id)).length };
+      return { ...publicCode(x), code: locked ? null : service.readCode(x), locked };
     }),
   );
   return c.json({ button, codes: withHolders, events });
@@ -331,12 +407,6 @@ api.delete("/codes/:id", async (c) => {
   const code = await codeAccess(c);
   await service.deleteCode(code, actorOf(c));
   return c.json({ ok: true });
-});
-
-api.post("/codes/:id/revoke", async (c) => {
-  const code = await codeAccess(c);
-  const count = await service.revokeAll(code, { ...actorOf(c), name: c.get("session").username });
-  return c.json({ revoked: count });
 });
 
 api.get("/guilds/:gid/stats", async (c) => {

@@ -79,6 +79,7 @@ app.post(
 );
 
 app.route("/auth", auth);
+app.get("/api/legal", (c) => c.json(config.legal));
 app.route("/api", api);
 
 // Built Vue app; unknown paths fall back to index.html for client-side routing.

@@ -10,15 +10,19 @@
   "devDependencies": {
     "@types/node": "^24.19.4",
     "@vitejs/plugin-vue": "^6.1.1",
+    "@vue/test-utils": "^2.6.0",
+    "happy-dom": "^21.0.4",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
     "vite": "^8.4.1",
+    "vitest": "^5.1.2",
     "vue": "^3.5.47",
     "vue-router": "^5.6.1",
     "vue-tsc": "^3.3.14"
   },
   "dependencies": {
     "@discordjs/rest": "^2.6.3",
+    "@discordjs/ws": "^2.0.4",
     "@hono/node-server": "^2.1.11",
     "discord-api-types": "^0.38.62",
     "hono": "^4.13.23",
@@ -31,8 +35,9 @@
     "build:server": "tsc -p .",
     "build:web": "vue-tsc -p web --noEmit && vite build",
     "start": "node dist/index.js",
-    "test": "node --import tsx --test \"src/**/*.test.ts\"",
-    "typecheck": "tsc -p . --noEmit && vue-tsc -p web --noEmit",
-    "import:easy-roles": "node dist/import/easy-roles.js"
+    "test": "node --import tsx --test --test-concurrency=1 \"src/**/*.test.ts\"",
+    "typecheck": "tsc -p . --noEmit && tsc -p tsconfig.test.json && vue-tsc -p web --noEmit",
+    "import:easy-roles": "node dist/import/easy-roles.js",
+    "test:web": "vitest run --config web/vitest.config.ts"
   }
 }

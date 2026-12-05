@@ -84,40 +84,42 @@ export async function panelCodes(panelId: string): Promise<Map<string, Code[]>> 
 }
 
 export function guildCodes(guildId: string) {
-  return sql<(Code & { holders: number; last_unlock: Date | null })[]>`
+  return sql<(Code & { last_unlock: Date | null })[]>`
     select c.*,
-      (select max(created_at) from events e where e.code_id = c.id and e.kind = 'unlock') as last_unlock,
-      (select count(*)::int from (${holdersQuery(sql`c.id`)}) h) as holders
+      (select max(created_at) from events e where e.code_id = c.id and e.kind = 'unlock') as last_unlock
     from codes c where c.guild_id = ${guildId} order by c.created_at`;
-}
-
-function holdersQuery(codeId: ReturnType<typeof sql>) {
-  return sql`
-    select user_id from (
-      select distinct on (user_id) user_id, kind from events
-      where code_id = ${codeId} and kind in ('unlock', 'release', 'revoke')
-      order by user_id, created_at desc
-    ) last where kind = 'unlock'`;
-}
-
-/** Users whose last recorded event on this code is an unlock: they should hold its role. */
-export async function holders(codeId: string): Promise<string[]> {
-  const rows = await sql<{ user_id: string }[]>`${holdersQuery(sql`${codeId}::uuid`)}`;
-  return rows.map((r) => r.user_id);
 }
 
 // ---------- Events ----------
 
 type Db = typeof sql | postgres.TransactionSql;
 
-/** codeId is null for failures and lockouts, which count against the button. */
-export async function recordEvent(buttonId: string, codeId: string | null, userId: string, username: string, kind: EventKind, db: Db = sql): Promise<void> {
-  await db`insert into events (button_id, code_id, user_id, username, kind) values (${buttonId}, ${codeId}, ${userId}, ${username}, ${kind})`;
+/**
+ * codeId is null for failures and lockouts, which count against the button. Only those keep the
+ * member's ID, for the lockout; purgeOldData drops it after a day. Other events are anonymous.
+ */
+export async function recordEvent(buttonId: string, codeId: string | null, userId: string, kind: EventKind, db: Db = sql): Promise<void> {
+  const keepId = kind === "fail" || kind === "cooldown";
+  await db`insert into events (button_id, code_id, user_id, kind) values (${buttonId}, ${codeId}, ${keepId ? userId : null}, ${kind})`;
+}
+
+/** Member IDs live at most a day (the longest lockout); expired sessions go too. */
+export async function purgeOldData(): Promise<void> {
+  await sql`update events set user_id = null where user_id is not null and created_at < now() - interval '1 day'`;
+  await sql`delete from sessions where expires_at < now()`;
+}
+
+/** What Lockroom keeps about a Discord user besides their session: recent failures and lockouts. */
+export function userEvents(userId: string) {
+  return sql<{ kind: EventKind; created_at: Date; guild: string; button: string }[]>`
+    select e.kind, e.created_at, g.name as guild, b.label as button
+    from events e join buttons b on b.id = e.button_id join guilds g on g.id = b.guild_id
+    where e.user_id = ${userId} order by e.created_at desc, e.id desc`;
 }
 
 export function buttonEvents(buttonId: string, limit = 100) {
-  return sql<{ user_id: string; username: string; kind: EventKind; code_id: string | null; created_at: Date }[]>`
-    select user_id, username, kind, code_id, created_at from events where button_id = ${buttonId} order by created_at desc limit ${limit}`;
+  return sql<{ kind: EventKind; code_id: string | null; created_at: Date }[]>`
+    select kind, code_id, created_at from events where button_id = ${buttonId} order by created_at desc limit ${limit}`;
 }
 
 /** Runs fn in a transaction holding a lock per (button, member): code checks are serialized. */
@@ -168,8 +170,6 @@ export interface Stats {
   panels: number;
   buttons: number;
   codes: number;
-  /** Distinct members who currently hold a role from a code in scope. */
-  members: number;
   assigned_7d: number;
   assigned_30d: number;
   assigned_all: number;
@@ -180,17 +180,6 @@ export interface Stats {
   last_assigned: Date | null;
 }
 
-/** Latest unlock/release/revoke per (code, member): an unlock means the member holds the role. */
-function currentHolders(where: Fragment): Fragment {
-  return sql`
-    select code_id, user_id from (
-      select distinct on (e.code_id, e.user_id) e.code_id, e.user_id, e.kind
-      from events e join buttons b on b.id = e.button_id
-      where e.code_id is not null and e.kind in ('unlock', 'release', 'revoke') and ${where}
-      order by e.code_id, e.user_id, e.created_at desc
-    ) last where kind = 'unlock'`;
-}
-
 export async function stats(scope: StatsScope): Promise<Stats> {
   const where = scopeWhere(scope);
   const [row] = await sql<Stats[]>`
@@ -198,7 +187,6 @@ export async function stats(scope: StatsScope): Promise<Stats> {
       (select count(distinct b.panel_id)::int from buttons b where ${where}) as panels,
       (select count(*)::int from buttons b where ${where}) as buttons,
       (select count(*)::int from codes c join buttons b on b.id = c.button_id where ${where}) as codes,
-      (select count(distinct user_id)::int from (${currentHolders(where)}) h) as members,
       count(*) filter (where e.kind = 'unlock' and e.created_at > now() - interval '7 days')::int as assigned_7d,
       count(*) filter (where e.kind = 'unlock' and e.created_at > now() - interval '30 days')::int as assigned_30d,
       count(*) filter (where e.kind = 'unlock')::int as assigned_all,
@@ -221,7 +209,6 @@ export interface ButtonStatsRow {
   panel_id: string;
   label: string;
   enabled: boolean;
-  members: number;
   assigned_30d: number;
   fails_7d: number;
 }
@@ -230,7 +217,6 @@ export function buttonStats(scope: { guildId: string } | { panelId: string }) {
   const where = scopeWhere(scope);
   return sql<ButtonStatsRow[]>`
     select b.id, b.panel_id, b.label, b.enabled,
-      (select count(distinct h.user_id)::int from (${currentHolders(sql`b.id = b2.id`)}) h) as members,
       (select count(*)::int from events e where e.button_id = b2.id and e.kind = 'unlock' and e.created_at > now() - interval '30 days') as assigned_30d,
       (select count(*)::int from events e where e.button_id = b2.id and e.kind = 'fail' and e.created_at > now() - interval '7 days') as fails_7d
     from buttons b2 join buttons b on b.id = b2.id
@@ -242,7 +228,6 @@ export interface CodeStatsRow {
   id: string;
   name: string | null;
   role_id: string;
-  members: number;
   assigned_30d: number;
   last_assigned: Date | null;
 }
@@ -250,7 +235,6 @@ export interface CodeStatsRow {
 export function codeStats(buttonId: string) {
   return sql<CodeStatsRow[]>`
     select c.id, c.name, c.role_id,
-      (select count(*)::int from (${currentHolders(sql`b.id = ${buttonId}`)}) h where h.code_id = c.id) as members,
       (select count(*)::int from events e where e.code_id = c.id and e.kind = 'unlock' and e.created_at > now() - interval '30 days') as assigned_30d,
       (select max(e.created_at) from events e where e.code_id = c.id and e.kind = 'unlock') as last_assigned
     from codes c where c.button_id = ${buttonId}

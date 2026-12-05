@@ -55,7 +55,6 @@ export interface Code {
   password_hash: string | null;
   password_enc: string | null;
   imported_from: string | null;
-  created_by: string | null;
   created_at: Date;
   updated_at: Date;
 }

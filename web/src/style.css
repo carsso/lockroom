@@ -209,6 +209,17 @@ p {
   padding: 0;
 }
 
+/* A select with its refresh button on the right. */
+.with-refresh {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.with-refresh > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
 /* ---------- Surfaces ---------- */
 
 .card {

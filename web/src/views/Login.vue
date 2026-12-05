@@ -22,6 +22,7 @@ const demo = computed(() => t.value.login.demo.map((d, i) => ({ ...d, ...DEMO_ST
   <div class="login container">
     <section class="pitch">
       <div class="brand-row"><Brand /><LangSwitch /></div>
+      <span class="pill pill-accent">{{ t.login.kind }}</span>
       <h1>{{ t.login.headline }}</h1>
       <p class="lead muted">{{ t.login.lead }}</p>
       <p v-if="failed" class="notice notice-danger">{{ t.login.failed }}</p>
