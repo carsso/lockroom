@@ -41,6 +41,8 @@ const menu = ref(false);
   <footer class="site-footer">
     <div class="container">
       <RouterLink to="/legal" class="faint">{{ t.legal.link }}</RouterLink>
+      <span class="faint" aria-hidden="true"> · </span>
+      <RouterLink to="/terms" class="faint">{{ t.terms.link }}</RouterLink>
     </div>
   </footer>
 

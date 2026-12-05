@@ -108,6 +108,10 @@ const en = {
     loadFailed: "Couldn't load the publisher and host details.",
     incomplete: "The operator of this instance hasn't filled in all of the details below yet.",
   },
+  terms: {
+    link: "Terms of use",
+    title: "Terms of use",
+  },
   nav: {
     home: "Home",
     overview: "Overview",
@@ -123,6 +127,7 @@ const en = {
     failed: "Sign-in failed. Please try again.",
     button: "Sign in with Discord",
     privacy: "We only read your username and your server list.",
+    accept: "By logging in, you accept the",
     demoTitle: "Private areas",
     demoText: "Click a button and type the code you were given.",
     demo: [
@@ -431,6 +436,10 @@ const fr: Messages = {
     loadFailed: "Impossible de charger les informations sur l'éditeur et l'hébergeur.",
     incomplete: "L'exploitant de cette instance n'a pas encore rempli toutes les informations ci-dessous.",
   },
+  terms: {
+    link: "Conditions d'utilisation",
+    title: "Conditions d'utilisation",
+  },
   nav: {
     home: "Accueil",
     overview: "Vue d'ensemble",
@@ -446,6 +455,7 @@ const fr: Messages = {
     failed: "La connexion a échoué. Réessaie.",
     button: "Se connecter avec Discord",
     privacy: "On lit ton pseudo et la liste de tes serveurs, rien d'autre.",
+    accept: "En te connectant, tu acceptes les",
     demoTitle: "Espaces privés",
     demoText: "Clique sur un bouton et tape le code qui t'a été communiqué.",
     demo: [

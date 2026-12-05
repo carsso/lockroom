@@ -1,3 +1,5 @@
+![Lockroom](docs/brand/lockroom-banner.png)
+
 # Lockroom
 
 A Discord bot that gives members a role when they type the right code. Lockroom never touches channel permissions: give the role access to a channel in Discord if you want one.
@@ -45,7 +47,7 @@ You need Docker and a Discord application from the [Developer Portal](https://di
 
    Two secrets must be generated before the first start: `ENCRYPTION_KEY` (`openssl rand -base64 32`) and `POSTGRES_PASSWORD` (`openssl rand -hex 24`). Compose refuses to start without `POSTGRES_PASSWORD`.
 
-   Fill the `LEGAL_*` variables too: they feed the legal notice and privacy page at `/legal`, which you can also give Discord as the app's privacy policy and terms URLs.
+   Fill the `LEGAL_*` variables too: they feed the legal notice and privacy page at `/legal` and the terms of use at `/terms`. Give Discord these two pages as the app's privacy policy and terms of service URLs.
 
 3. Put an HTTPS reverse proxy in front of `127.0.0.1:8083`, then open `https://<your-domain>` and add Lockroom to a server.
 

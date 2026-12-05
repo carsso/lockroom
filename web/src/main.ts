@@ -10,6 +10,7 @@ const router = createRouter({
     { path: "/", component: () => import("./views/Home.vue") },
     { path: "/login", component: () => import("./views/Login.vue"), meta: { public: true } },
     { path: "/legal", component: () => import("./views/Legal.vue"), meta: { public: true } },
+    { path: "/terms", component: () => import("./views/Terms.vue"), meta: { public: true } },
     { path: "/me", component: () => import("./views/MyData.vue") },
     { path: "/admin", component: () => import("./views/Admin.vue") },
     { path: "/guilds/:gid", component: () => import("./views/Guild.vue"), props: true },
