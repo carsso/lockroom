@@ -10,6 +10,7 @@ import { handleInteraction } from "./discord/interactions.js";
 import { loadPublicKey, verifySignature } from "./discord/verify.js";
 import { api } from "./web/api.js";
 import { auth } from "./web/auth.js";
+import { devIndexHtml, isDev } from "./instance.js";
 
 const publicKey = loadPublicKey(config.publicKey);
 const webRoot = new URL("../web/dist/", import.meta.url);
@@ -96,9 +97,13 @@ app.get("/images/panels/:id/:file", async (c) => {
 
 // Built Vue app; unknown paths fall back to index.html for client-side routing.
 app.use("/assets/*", serveStatic({ root: new URL("./", webRoot).pathname }));
-app.use("/favicon.svg", serveStatic({ root: new URL("./", webRoot).pathname }));
+app.get("/favicon.svg", async (c) => {
+  const svg = await readFile(new URL((await isDev()) ? "favicon-dev.svg" : "favicon.svg", webRoot)).catch(() => null);
+  return svg ? c.body(new Uint8Array(svg), 200, { "content-type": "image/svg+xml", "cache-control": "public, max-age=3600" }) : c.notFound();
+});
 let indexHtml: string | null = null;
 app.get("*", async (c) => {
   indexHtml ??= await readFile(new URL("index.html", webRoot), "utf8").catch(() => null);
-  return indexHtml ? c.html(indexHtml) : c.text("Frontend not built: run `npm run build`.", 503);
+  if (!indexHtml) return c.text("Frontend not built: run `npm run build`.", 503);
+  return c.html((await isDev()) ? devIndexHtml(indexHtml) : indexHtml);
 });
