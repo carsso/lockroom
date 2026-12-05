@@ -1,3 +1,4 @@
+import type postgres from "postgres";
 import { sql } from "../db.js";
 import type { Lang } from "../i18n.js";
 import type { Button, Code, EventKind, Panel } from "./types.js";
@@ -107,9 +108,11 @@ export async function holders(codeId: string): Promise<string[]> {
 
 // ---------- Events ----------
 
+type Db = typeof sql | postgres.TransactionSql;
+
 /** codeId is null for failures and lockouts, which count against the button. */
-export async function recordEvent(buttonId: string, codeId: string | null, userId: string, username: string, kind: EventKind): Promise<void> {
-  await sql`insert into events (button_id, code_id, user_id, username, kind) values (${buttonId}, ${codeId}, ${userId}, ${username}, ${kind})`;
+export async function recordEvent(buttonId: string, codeId: string | null, userId: string, username: string, kind: EventKind, db: Db = sql): Promise<void> {
+  await db`insert into events (button_id, code_id, user_id, username, kind) values (${buttonId}, ${codeId}, ${userId}, ${username}, ${kind})`;
 }
 
 export function buttonEvents(buttonId: string, limit = 100) {
@@ -117,20 +120,33 @@ export function buttonEvents(buttonId: string, limit = 100) {
     select user_id, username, kind, code_id, created_at from events where button_id = ${buttonId} order by created_at desc limit ${limit}`;
 }
 
+/** Runs fn in a transaction holding a lock per (button, member): code checks are serialized. */
+export function withAttemptLock<T>(buttonId: string, userId: string, fn: (tx: postgres.TransactionSql) => Promise<T>): Promise<T> {
+  return sql.begin(async (tx) => {
+    await tx`select pg_advisory_xact_lock(hashtext(${buttonId}), hashtext(${userId}))`;
+    return fn(tx);
+  }) as Promise<T>;
+}
+
 export interface AttemptState {
   fails: number;
   blockedUntil: Date | null;
 }
 
-/** Failures on a button since the last lockout or success (and within the last hour). */
-export async function attemptState(buttonId: string, userId: string, cooldownSeconds: number): Promise<AttemptState> {
-  const [row] = await sql<{ last_cooldown: Date | null; fails: number }[]>`
+/**
+ * Failures on a button since the last lockout, within max(1 hour, lockout duration).
+ * A success doesn't reset the count: on a button with several codes, entering a known
+ * code and removing the role again would otherwise give unlimited guesses at the others.
+ */
+export async function attemptState(buttonId: string, userId: string, cooldownSeconds: number, db: Db = sql): Promise<AttemptState> {
+  const window = Math.max(3600, cooldownSeconds);
+  const [row] = await db<{ last_cooldown: Date | null; fails: number }[]>`
     with mine as (select kind, created_at from events where button_id = ${buttonId} and user_id = ${userId}),
-    reset as (select max(created_at) as at from mine where kind in ('cooldown', 'unlock'))
+    reset as (select max(created_at) as at from mine where kind = 'cooldown')
     select
       (select max(created_at) from mine where kind = 'cooldown') as last_cooldown,
       (select count(*)::int from mine, reset
-        where kind = 'fail' and created_at > greatest(now() - interval '1 hour', coalesce(reset.at, '-infinity'))) as fails`;
+        where kind = 'fail' and created_at > greatest(now() - ${window} * interval '1 second', coalesce(reset.at, '-infinity'))) as fails`;
   const lastCooldown = row?.last_cooldown ?? null;
   const until = lastCooldown ? new Date(lastCooldown.getTime() + cooldownSeconds * 1000) : null;
   return { fails: row?.fails ?? 0, blockedUntil: until && until > new Date() ? until : null };

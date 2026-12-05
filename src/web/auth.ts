@@ -1,10 +1,11 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { PermissionFlagsBits, type APIUser, type RESTAPIPartialCurrentUserGuild } from "discord-api-types/v10";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { config, secureCookies } from "../config.js";
 import { sql } from "../db.js";
 import { canManageGuild, REQUIRED_PERMISSIONS } from "../discord/permissions.js";
+import { decryptCode, encryptCode } from "../panels/password.js";
 
 export interface Session {
   id: string;
@@ -22,13 +23,15 @@ export type AppEnv = { Variables: { session: Session } };
 const SESSION_COOKIE = "lr_sid";
 const STATE_COOKIE = "lr_oauth";
 const SESSION_DAYS = 7;
+// Past this age, a guild list Discord can't refresh no longer grants access.
+const GUILDS_MAX_AGE_MS = 30 * 60_000;
 const API = "https://discord.com/api/v10";
 const redirectUri = `${config.publicUrl}/auth/callback`;
 
 const BOT_PERMISSIONS = REQUIRED_PERMISSIONS.reduce((all, p) => all | p.flag, 0n);
 
 async function discord<T>(path: string, accessToken: string): Promise<T> {
-  const res = await fetch(`${API}${path}`, { headers: { Authorization: `Bearer ${accessToken}` } });
+  const res = await fetch(`${API}${path}`, { headers: { Authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(10_000) });
   if (res.status === 401) throw new SessionExpired();
   if (!res.ok) throw new Error(`Discord ${path} answered ${res.status}`);
   return (await res.json()) as T;
@@ -39,6 +42,23 @@ class SessionExpired extends Error {}
 async function fetchGuilds(accessToken: string): Promise<Session["guilds"]> {
   const guilds = await discord<RESTAPIPartialCurrentUserGuild[]>("/users/@me/guilds", accessToken);
   return guilds.map((g) => ({ id: g.id, name: g.name, icon: g.icon, permissions: g.permissions, owner: g.owner }));
+}
+
+/** The cookie holds the session id; the database only its hash. */
+const sessionKey = (id: string) => createHash("sha256").update(id).digest("base64url");
+const sealToken = (token: string) => encryptCode(token, config.encryptionKey);
+const openToken = (sealed: string) => decryptCode(sealed, config.encryptionKey);
+
+/** Only a path on this site: anything a URL parser could read as another host falls back to "/". */
+export function safeNext(next: unknown): string {
+  if (typeof next !== "string" || !next.startsWith("/")) return "/";
+  try {
+    const base = new URL(config.publicUrl);
+    const url = new URL(next, base);
+    return url.origin === base.origin ? url.pathname + url.search + url.hash : "/";
+  } catch {
+    return "/";
+  }
 }
 
 export const isOwner = (s: Session) => config.ownerIds.has(s.user_id);
@@ -53,8 +73,7 @@ export const auth = new Hono<AppEnv>();
 
 auth.get("/login", (c) => {
   const state = randomBytes(16).toString("hex");
-  const next = c.req.query("next") ?? "/";
-  setCookie(c, STATE_COOKIE, JSON.stringify({ state, next: /^\/(?![/\\])/.test(next) ? next : "/" }), {
+  setCookie(c, STATE_COOKIE, JSON.stringify({ state, next: safeNext(c.req.query("next")) }), {
     httpOnly: true,
     secure: secureCookies,
     sameSite: "Lax",
@@ -83,7 +102,8 @@ auth.get("/callback", async (c) => {
     saved = null;
   }
   const code = c.req.query("code");
-  if (!saved || !code || c.req.query("state") !== saved.state) return c.redirect("/?login=failed");
+  const state = c.req.query("state");
+  if (!saved || !code || typeof saved.state !== "string" || saved.state.length !== 32 || state !== saved.state) return c.redirect("/?login=failed");
 
   const tokenRes = await fetch(`${API}/oauth2/token`, {
     method: "POST",
@@ -95,6 +115,7 @@ auth.get("/callback", async (c) => {
       code,
       redirect_uri: redirectUri,
     }),
+    signal: AbortSignal.timeout(10_000),
   });
   if (!tokenRes.ok) {
     console.error("OAuth2 token exchange failed", tokenRes.status, await tokenRes.text());
@@ -107,15 +128,18 @@ auth.get("/callback", async (c) => {
   await sql`delete from sessions where expires_at < now()`;
   await sql`
     insert into sessions (id, user_id, username, avatar, access_token, guilds, csrf, expires_at)
-    values (${id}, ${user.id}, ${user.global_name ?? user.username}, ${user.avatar}, ${token.access_token},
+    values (${sessionKey(id)}, ${user.id}, ${user.global_name ?? user.username}, ${user.avatar}, ${sealToken(token.access_token)},
             ${sql.json(guilds)}, ${randomBytes(24).toString("base64url")}, now() + ${`${SESSION_DAYS} days`}::interval)`;
   setCookie(c, SESSION_COOKIE, id, { httpOnly: true, secure: secureCookies, sameSite: "Lax", path: "/", maxAge: SESSION_DAYS * 86400 });
-  return c.redirect(saved.next);
+  return c.redirect(safeNext(saved.next));
 });
 
 auth.post("/logout", async (c) => {
   const id = getCookie(c, SESSION_COOKIE);
-  if (id) await sql`delete from sessions where id = ${id}`;
+  if (id) {
+    const [row] = await sql<{ access_token: string }[]>`delete from sessions where id = ${sessionKey(id)} returning access_token`;
+    if (row) void revokeToken(row.access_token);
+  }
   deleteCookie(c, SESSION_COOKIE, { path: "/" });
   return c.json({ ok: true });
 });
@@ -137,22 +161,48 @@ auth.get("/invite", (c) => {
   return c.redirect(url.toString());
 });
 
+/** Best effort: Discord forgets the token at logout. */
+async function revokeToken(sealed: string): Promise<void> {
+  try {
+    await fetch(`${API}/oauth2/token/revoke`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ client_id: config.appId, client_secret: config.clientSecret, token: openToken(sealed), token_type_hint: "access_token" }),
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (err) {
+    console.error("Token revocation failed", err instanceof Error ? err.message : err);
+  }
+}
+
+// One guild refresh at a time per session, however many requests arrive together.
+const refreshing = new Map<string, Promise<Session["guilds"]>>();
+
 async function loadSession(c: Context): Promise<Session | null> {
   const id = getCookie(c, SESSION_COOKIE);
   if (!id) return null;
-  const [session] = await sql<Session[]>`select * from sessions where id = ${id} and expires_at > now()`;
+  const key = sessionKey(id);
+  const [session] = await sql<Session[]>`select * from sessions where id = ${key} and expires_at > now()`;
   if (!session) return null;
   // Guild permissions can change; refresh them every few minutes.
-  if (Date.now() - session.guilds_fetched_at.getTime() > 5 * 60_000) {
+  const age = Date.now() - session.guilds_fetched_at.getTime();
+  if (age > 5 * 60_000) {
     try {
-      session.guilds = await fetchGuilds(session.access_token);
-      await sql`update sessions set guilds = ${sql.json(session.guilds)}, guilds_fetched_at = now() where id = ${id}`;
+      let pending = refreshing.get(key);
+      if (!pending) {
+        pending = fetchGuilds(openToken(session.access_token)).finally(() => refreshing.delete(key));
+        refreshing.set(key, pending);
+      }
+      session.guilds = await pending;
+      await sql`update sessions set guilds = ${sql.json(session.guilds)}, guilds_fetched_at = now() where id = ${key}`;
     } catch (err) {
       if (err instanceof SessionExpired) {
-        await sql`delete from sessions where id = ${id}`;
+        await sql`delete from sessions where id = ${key}`;
         return null;
       }
-      console.error("Guild refresh failed, keeping cached list", err);
+      console.error("Guild refresh failed", err instanceof Error ? err.message : err);
+      // A stale list may grant a server the user no longer manages.
+      if (age > GUILDS_MAX_AGE_MS) return null;
     }
   }
   return session;

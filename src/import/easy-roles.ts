@@ -107,7 +107,7 @@ async function plan(guilds: ExportedGuild[], secrets: Map<string, string>): Prom
 
     for (const webhook of Object.values(g.webhooks ?? {})) {
       for (const message of Object.values(webhook.messages ?? {})) {
-        const imported = await sql`select 1 from buttons where imported_from = ${`easy-roles:${message.id}`} limit 1`;
+        const imported = await sql`select 1 from buttons where guild_id = ${g.id} and imported_from = ${`easy-roles:${message.id}`} limit 1`;
         if (imported.length) {
           console.log(`↷  Message ${message.id} already imported.`);
           continue;
@@ -152,6 +152,12 @@ async function plan(guilds: ExportedGuild[], secrets: Map<string, string>): Prom
             continue;
           }
           if (!state.roleId) continue;
+          const role = roles.find((r) => r.id === state.roleId);
+          // Same rules as the dashboard: a role of this server, not managed, without Administrator.
+          if (!role || role.id === g.id || role.managed || (BigInt(role.permissions) & PermissionFlagsBits.Administrator) !== 0n) {
+            panel.warnings.push(`button "${button.label ?? state.roleId}": role ${state.roleId} missing, managed or Administrator, skipped`);
+            continue;
+          }
           const password = state.secretId ? secrets.get(state.secretId) : undefined;
           if (!password) {
             panel.warnings.push(`button "${button.label ?? roleName(state.roleId) ?? state.roleId}" has no secret code, skipped`);

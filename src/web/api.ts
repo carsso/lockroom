@@ -9,6 +9,7 @@ import * as store from "../panels/store.js";
 import { langOf, tx, type Lang, type Text } from "../i18n.js";
 import { UserError, type Button, type Code, type Panel } from "../panels/types.js";
 import { canAccessGuild, isOwner, requireSession, type AppEnv } from "./auth.js";
+import { logError } from "../log.js";
 
 export const api = new Hono<AppEnv>();
 api.use("*", requireSession);
@@ -21,10 +22,10 @@ api.onError((err, c) => {
   if (err instanceof UserError) return c.json({ error: err.in(lang), ...(err.link ? { fix: { url: err.link.url, label: err.link.label[lang] } } : {}) }, 400);
   if (err instanceof HttpError) return c.json({ error: err.text[lang] }, err.status);
   if (err instanceof DiscordAPIError) {
-    console.error("Discord API error", err);
+    logError("Discord API error", err);
     return c.json({ error: `${lang === "fr" ? "Discord a refusé" : "Discord refused"}: ${err.message}` }, 502);
   }
-  console.error(err);
+  logError("API error", err);
   return c.json({ error: lang === "fr" ? "Erreur interne." : "Internal error." }, 500);
 });
 
@@ -143,7 +144,7 @@ api.get("/me", (c) => {
 
 api.get("/guilds", async (c) => {
   const s = c.get("session");
-  if (c.req.query("refresh")) discord.invalidate("bot-guilds");
+  if (c.req.query("refresh")) discord.refreshBotGuilds();
   const botGuilds = await discord.botGuilds();
   const present = new Set(botGuilds.map((g) => g.id));
   const counts = new Map(
@@ -164,9 +165,10 @@ api.get("/guilds", async (c) => {
 
 api.get("/guilds/:gid", async (c) => {
   const guildId = c.req.param("gid");
-  // Back from re-authorizing Lockroom: its role and permissions just changed.
-  if (c.req.query("refresh")) discord.invalidate(`guild:${guildId}`);
+  if (!/^\d+$/.test(guildId)) throw new HttpError(404, tx("Server not found.", "Serveur introuvable."));
   await guildAccess(c, guildId);
+  // Back from re-authorizing Lockroom: its role and permissions just changed.
+  if (c.req.query("refresh")) discord.invalidateGuild(guildId);
   const [g, channels, roles, me] = await Promise.all([
     discord.guild(guildId),
     discord.guildChannels(guildId),
@@ -224,7 +226,11 @@ api.patch("/guilds/:gid/settings", async (c) => {
   await guildAccess(c, guildId);
   const b = await json(c);
   await store.upsertGuild(guildId);
-  if ("logChannelId" in b) await sql`update guilds set log_channel_id = ${nullableId(b, "logChannelId")}, updated_at = now() where id = ${guildId}`;
+  if ("logChannelId" in b) {
+    const logChannelId = nullableId(b, "logChannelId");
+    if (logChannelId) await service.checkLogChannel(guildId, logChannelId);
+    await sql`update guilds set log_channel_id = ${logChannelId}, updated_at = now() where id = ${guildId}`;
+  }
   if ("botName" in b) await service.setBotNickname(guildId, str(b, "botName") ?? null);
   if ("language" in b) {
     const language = b.language === "en" || b.language === "fr" ? b.language : null;
@@ -232,7 +238,7 @@ api.patch("/guilds/:gid/settings", async (c) => {
     await sql`update guilds set language = ${language}, updated_at = now() where id = ${guildId}`;
     // Panels carry default labels in the guild language.
     if ((await service.guildLang(guildId)) !== before) {
-      for (const p of await store.guildPanels(guildId)) void service.publishPanel(p.id).catch(console.error);
+      for (const p of await store.guildPanels(guildId)) void service.publishPanel(p.id).catch((err) => logError("Republish failed", err));
     }
   }
   return c.json({ ok: true });
@@ -273,7 +279,7 @@ api.post("/panels/:id/order", async (c) => {
 
 api.delete("/panels/:id", async (c) => {
   const panel = await panelAccess(c);
-  await service.deletePanel(panel);
+  await service.deletePanel(panel, actorOf(c));
   return c.json({ ok: true });
 });
 
@@ -286,8 +292,14 @@ api.post("/panels/:id/buttons", async (c) => {
 
 api.get("/buttons/:id", async (c) => {
   const button = await buttonAccess(c);
-  const [codes, events] = await Promise.all([store.buttonCodes(button.id), store.buttonEvents(button.id, 100)]);
-  const withHolders = await Promise.all(codes.map(async (x) => ({ ...publicCode(x), code: service.readCode(x), holders: (await store.holders(x.id)).length })));
+  const [codes, events, allowed] = await Promise.all([store.buttonCodes(button.id), store.buttonEvents(button.id, 100), service.codeAccess(button.guild_id, actorOf(c))]);
+  // Codes for a role or channel above the manager's own permissions stay hidden.
+  const withHolders = await Promise.all(
+    codes.map(async (x) => {
+      const locked = !(await allowed(x));
+      return { ...publicCode(x), code: locked ? null : service.readCode(x), locked, holders: (await store.holders(x.id)).length };
+    }),
+  );
   return c.json({ button, codes: withHolders, events });
 });
 
@@ -299,7 +311,7 @@ api.patch("/buttons/:id", async (c) => {
 
 api.delete("/buttons/:id", async (c) => {
   const button = await buttonAccess(c);
-  await service.deleteButton(button);
+  await service.deleteButton(button, actorOf(c));
   return c.json({ ok: true });
 });
 
@@ -317,14 +329,13 @@ api.patch("/codes/:id", async (c) => {
 
 api.delete("/codes/:id", async (c) => {
   const code = await codeAccess(c);
-  await service.deleteCode(code);
+  await service.deleteCode(code, actorOf(c));
   return c.json({ ok: true });
 });
 
 api.post("/codes/:id/revoke", async (c) => {
   const code = await codeAccess(c);
-  const s = c.get("session");
-  const count = await service.revokeAll(code, { id: s.user_id, name: s.username });
+  const count = await service.revokeAll(code, { ...actorOf(c), name: c.get("session").username });
   return c.json({ revoked: count });
 });
 

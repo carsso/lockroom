@@ -20,6 +20,8 @@ interface CodeDraft {
   /** Plaintext when loaded; null for new codes or unreadable old ones. */
   original: string | null;
   readable: boolean;
+  /** Above the viewer's permissions: shown read-only, never sent back. */
+  locked: boolean;
   roleMode: "new" | "existing";
   roleId: string;
   roleManaged: boolean;
@@ -75,6 +77,7 @@ function newCode(): CodeDraft {
     password: generateCode(),
     original: null,
     readable: true,
+    locked: false,
     roleMode: "new",
     roleId: "",
     roleManaged: false,
@@ -95,6 +98,7 @@ function fromCode(c: Code & { code: string | null }): CodeDraft {
     password: c.code ?? "",
     original: c.code,
     readable: c.code !== null,
+    locked: !!c.locked,
     roleMode: "existing",
     roleId: c.role_id,
     roleManaged: c.role_managed,
@@ -225,7 +229,7 @@ async function save() {
       // Create before deleting, so the button never ends up without a code.
       for (const c of live) {
         if (!c.id) await api(`/buttons/${id}/codes`, { method: "POST", body: codeBody(c) });
-        else await api(`/codes/${c.id}`, { method: "PATCH", body: codeBody(c) });
+        else if (!c.locked) await api(`/codes/${c.id}`, { method: "PATCH", body: codeBody(c) });
       }
       for (const c of codes.value.filter((x) => x.removed && x.id)) await api(`/codes/${c.id}`, { method: "DELETE" });
       toast(t.value.button.saved);
@@ -318,9 +322,11 @@ const EVENT_ICONS: Record<Event["kind"], string> = { unlock: "✓", fail: "✕",
       <div v-for="(c, i) in visibleCodes" :key="c.key" class="code-card">
         <div class="code-head">
           <strong>{{ t.code.title(i + 1) }}<template v-if="c.name"> · {{ c.name }}</template></strong>
-          <button v-if="visibleCodes.length > 1" type="button" class="btn btn-sm btn-ghost" @click="removeCode(c)">{{ t.code.remove }}</button>
+          <button v-if="visibleCodes.length > 1 && !c.locked" type="button" class="btn btn-sm btn-ghost" @click="removeCode(c)">{{ t.code.remove }}</button>
         </div>
 
+        <p v-if="c.locked" class="notice small">{{ t.code.locked }} <RoleChip :role="roleOf(d, c.roleId)" /></p>
+        <template v-else>
         <div class="field">
           <label :for="fid('code', c.key)">{{ t.code.value }}</label>
           <div class="pw">
@@ -409,6 +415,7 @@ const EVENT_ICONS: Record<Event["kind"], string> = { unlock: "✓", fail: "✕",
           </div>
           <ConfirmButton :label="t.code.revokeButton" :busy="busy === `revoke-${c.key}`" danger @confirm="revoke(c)" />
         </div>
+        </template>
       </div>
       <button type="button" class="add" @click="codes.push(newCode())">{{ t.button.addCode }}</button>
     </fieldset>

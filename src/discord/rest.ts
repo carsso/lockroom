@@ -33,6 +33,19 @@ export function invalidate(prefix: string): void {
   for (const key of cache.keys()) if (key.startsWith(prefix)) cache.delete(key);
 }
 
+/** Drops entries older than a few seconds: a user-triggered refresh can't hammer Discord. */
+function refresh(key: string): void {
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at > 10_000) cache.delete(key);
+}
+
+/** Exact keys of one guild, so a guild id can't act as a prefix of others. */
+export function invalidateGuild(guildId: string): void {
+  for (const suffix of ["", ":channels", ":roles", ":bot"]) refresh(`guild:${guildId}${suffix}`);
+}
+
+export const refreshBotGuilds = () => refresh("bot-guilds");
+
 export function botGuilds(): Promise<APIPartialGuild[]> {
   return cached("bot-guilds", 60_000, async () => {
     const all: APIPartialGuild[] = [];

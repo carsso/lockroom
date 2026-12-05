@@ -1,8 +1,10 @@
 import { serveStatic } from "@hono/node-server/serve-static";
 import { InteractionType, type APIInteraction } from "discord-api-types/v10";
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { secureHeaders } from "hono/secure-headers";
 import { readFile } from "node:fs/promises";
-import { config } from "./config.js";
+import { config, secureCookies } from "./config.js";
 import { handleInteraction } from "./discord/interactions.js";
 import { loadPublicKey, verifySignature } from "./discord/verify.js";
 import { api } from "./web/api.js";
@@ -13,24 +15,68 @@ const webRoot = new URL("../web/dist/", import.meta.url);
 
 export const app = new Hono();
 
+app.use(
+  "*",
+  secureHeaders({
+    contentSecurityPolicy: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'"],
+      // Vue and the Discord preview set inline styles.
+      styleSrc: ["'self'", "'unsafe-inline'"],
+      imgSrc: ["'self'", "data:", "https:"],
+      connectSrc: ["'self'"],
+      objectSrc: ["'none'"],
+      baseUri: ["'none'"],
+      formAction: ["'self'"],
+      frameAncestors: ["'none'"],
+    },
+    xFrameOptions: "DENY",
+    strictTransportSecurity: secureCookies ? "max-age=15552000" : false,
+  }),
+);
+
 app.get("/health", (c) => c.text("ok"));
 
-app.post("/interactions", async (c) => {
-  const signature = c.req.header("x-signature-ed25519") ?? "";
-  const timestamp = c.req.header("x-signature-timestamp") ?? "";
-  const body = await c.req.text();
-  if (!verifySignature(publicKey, body, signature, timestamp)) return c.text("invalid request signature", 401);
-  if (Math.abs(Date.now() / 1000 - Number(timestamp)) > 300) return c.text("stale request", 401);
+// Signed requests stay valid 5 minutes: remember ids for that long so one can't be replayed.
+const recent = new Map<string, number>();
+function seen(id: string): boolean {
+  const now = Date.now();
+  if (recent.size > 10_000) for (const [k, at] of recent) if (now - at > 300_000) recent.delete(k);
+  if (recent.has(id)) return true;
+  recent.set(id, now);
+  return false;
+}
 
-  const interaction = JSON.parse(body) as APIInteraction;
-  const started = Date.now();
-  const response = await handleInteraction(interaction);
-  if (interaction.type !== InteractionType.Ping) {
-    const name = "data" in interaction && interaction.data && ("custom_id" in interaction.data ? interaction.data.custom_id : "name" in interaction.data ? interaction.data.name : "");
-    console.log(`interaction type=${interaction.type} ${name} guild=${interaction.guild_id ?? "-"} ${Date.now() - started}ms`);
-  }
-  return c.json(response);
-});
+// Discord interactions are a few KiB; anything malformed is refused before the body is read.
+const MAX_INTERACTION_BYTES = 256 * 1024;
+
+app.post(
+  "/interactions",
+  async (c, next) => {
+    if (!/^[0-9a-f]{128}$/i.test(c.req.header("x-signature-ed25519") ?? "") || !/^\d{1,12}$/.test(c.req.header("x-signature-timestamp") ?? "")) {
+      return c.text("invalid request signature", 401);
+    }
+    await next();
+  },
+  bodyLimit({ maxSize: MAX_INTERACTION_BYTES, onError: (c) => c.text("payload too large", 413) }),
+  async (c) => {
+    const signature = c.req.header("x-signature-ed25519") ?? "";
+    const timestamp = c.req.header("x-signature-timestamp") ?? "";
+    if (!(Math.abs(Date.now() / 1000 - Number(timestamp)) <= 300)) return c.text("stale request", 401);
+    const body = await c.req.text();
+    if (!verifySignature(publicKey, body, signature, timestamp)) return c.text("invalid request signature", 401);
+
+    const interaction = JSON.parse(body) as APIInteraction;
+    if (seen(interaction.id)) return c.text("duplicate interaction", 409);
+    const started = Date.now();
+    const response = await handleInteraction(interaction);
+    if (interaction.type !== InteractionType.Ping) {
+      const name = "data" in interaction && interaction.data && ("custom_id" in interaction.data ? interaction.data.custom_id : "name" in interaction.data ? interaction.data.name : "");
+      console.log(`interaction type=${interaction.type} ${name} guild=${interaction.guild_id ?? "-"} ${Date.now() - started}ms`);
+    }
+    return c.json(response);
+  },
+);
 
 app.route("/auth", auth);
 app.route("/api", api);

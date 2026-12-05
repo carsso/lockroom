@@ -4,9 +4,18 @@ services:
     restart: unless-stopped
     env_file: .env
     environment:
-      DATABASE_URL: postgres://lockroom:lockroom@postgres:5432/lockroom
+      DATABASE_URL: postgres://lockroom:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (openssl rand -hex 24)}@postgres:5432/lockroom
       PORT: "3000"
       TZ: Europe/Paris
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 256
     ports:
       - "127.0.0.1:${HOST_PORT:-8083}:3000"
     depends_on:
@@ -18,8 +27,11 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: lockroom
-      POSTGRES_PASSWORD: lockroom
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (openssl rand -hex 24)}
       POSTGRES_DB: lockroom
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:

@@ -39,9 +39,11 @@ You need Docker and a Discord application from the [Developer Portal](https://di
 2. Configure and start:
 
    ```bash
-   cp .env.example .env    # fill it in, and generate ENCRYPTION_KEY with: openssl rand -base64 32
+   cp .env.example .env    # fill it in
    docker compose up -d --build
    ```
+
+   Two secrets must be generated before the first start: `ENCRYPTION_KEY` (`openssl rand -base64 32`) and `POSTGRES_PASSWORD` (`openssl rand -hex 24`). Compose refuses to start without `POSTGRES_PASSWORD`.
 
 3. Put an HTTPS reverse proxy in front of `127.0.0.1:8083`, then open `https://<your-domain>` and add Lockroom to a server.
 

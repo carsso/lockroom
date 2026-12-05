@@ -48,6 +48,7 @@ import {
 } from "./components.js";
 import { canManageGuild } from "./permissions.js";
 import { rest } from "./rest.js";
+import { logError } from "../log.js";
 
 const MANAGE_GUILD = String(1n << 5n);
 const MANAGE_COMMAND = { en: "Manage this panel", fr: "Gérer ce panneau" };
@@ -142,7 +143,7 @@ function toErrorData(err: unknown, lang: Lang): APIInteractionResponseCallbackDa
       { type: ComponentType.Button, style: ButtonStyle.Link, url: err.link.url, label: err.link.label[lang] },
     ]);
   }
-  console.error(err);
+  logError("Interaction failed", err);
   return errorCard(tr(lang)("Something went wrong. Try again in a moment.", "Une erreur est survenue. Réessaie dans un instant."));
 }
 
@@ -179,8 +180,8 @@ async function within(
     try {
       await rest.patch(route, { body: fit(data), auth: false });
     } catch (err) {
-      console.error("Deferred edit failed, falling back to plain text", err);
-      await rest.patch(route, { body: { content: plainText(data), components: [] }, auth: false }).catch(console.error);
+      logError("Deferred edit failed, falling back to plain text", err);
+      await rest.patch(route, { body: { content: plainText(data), components: [] }, auth: false }).catch((err) => logError("Plain text fallback failed", err));
     }
   });
   return mode === "new"
@@ -297,6 +298,7 @@ async function onMessageCommand(i: APIMessageApplicationCommandInteraction): Pro
   const c = common(lang);
   if (!i.guild_id || !i.member) return ephemeral(errorCard(c.guildOnly));
   if (!canManageGuild(i.member.permissions)) return ephemeral(errorCard(c.notAdmin));
+  const actor = { id: i.member.user.id };
   const panel = await store.panelByMessage(i.guild_id, i.data.target_id);
   if (!panel) {
     return ephemeral(
@@ -308,7 +310,7 @@ async function onMessageCommand(i: APIMessageApplicationCommandInteraction): Pro
       ),
     );
   }
-  return within(i, "new", () => panelView(panel, lang));
+  return within(i, "new", () => panelView(panel, lang, actor));
 }
 
 async function onComponent(i: APIMessageComponentInteraction): Promise<APIInteractionResponse> {
@@ -331,6 +333,9 @@ async function onComponent(i: APIMessageComponentInteraction): Promise<APIIntera
     const button = code && (await store.getButton(code.button_id));
     if (!code || !button || code.guild_id !== i.guild_id) return ephemeral(errorCard(c.noCode));
     const member = i.member;
+    if (!member.roles.includes(code.role_id)) {
+      return { type: InteractionResponseType.UpdateMessage, data: card(COLORS.muted, c.t(`You don't have <@&${code.role_id}>.`, `Tu n'as pas <@&${code.role_id}>.`)) };
+    }
     return within(i, "update", async () => {
       await service.removeRole(code, member.user.id, "Lockroom: role removed by the member");
       await store.recordEvent(button.id, code.id, member.user.id, displayName(member), "release");
@@ -382,19 +387,26 @@ async function onCodeSubmit(i: APIModalSubmitInteraction, button: Button, member
   const name = displayName(member);
 
   return within(i, "new", async () => {
-    const state = await store.attemptState(button.id, userId, button.cooldown_seconds);
-    if (state.blockedUntil) return cooldownCard(state.blockedUntil, lang);
-
-    const matches = await service.matchingCodes(button, await store.buttonCodes(button.id), input);
-    if (!matches.length) {
-      await store.recordEvent(button.id, null, userId, name, "fail");
+    const codes = await store.buttonCodes(button.id);
+    // Check and failure count under one lock, so parallel submits can't all pass the limit.
+    const outcome = await store.withAttemptLock(button.id, userId, async (tx) => {
+      const state = await store.attemptState(button.id, userId, button.cooldown_seconds, tx);
+      if (state.blockedUntil) return { kind: "blocked", until: state.blockedUntil, lockedNow: false } as const;
+      const matches = await service.matchingCodes(button, codes, input);
+      if (matches.length) return { kind: "match", matches } as const;
+      await store.recordEvent(button.id, null, userId, name, "fail", tx);
       const fails = state.fails + 1;
-      if (fails >= button.max_attempts) {
-        await store.recordEvent(button.id, null, userId, name, "cooldown");
-        void service.notifyLockout(button, userId);
-        return cooldownCard(new Date(Date.now() + button.cooldown_seconds * 1000), lang);
-      }
-      const remaining = attemptsLeft(button.max_attempts - fails, lang);
+      if (fails < button.max_attempts) return { kind: "fail", fails } as const;
+      await store.recordEvent(button.id, null, userId, name, "cooldown", tx);
+      return { kind: "blocked", until: new Date(Date.now() + button.cooldown_seconds * 1000), lockedNow: true } as const;
+    });
+
+    if (outcome.kind === "blocked") {
+      if (outcome.lockedNow) void service.notifyLockout(button, userId);
+      return cooldownCard(outcome.until, lang);
+    }
+    if (outcome.kind === "fail") {
+      const remaining = attemptsLeft(button.max_attempts - outcome.fails, lang);
       const d = formatDuration(button.cooldown_seconds);
       return card(
         COLORS.error,
@@ -402,6 +414,7 @@ async function onCodeSubmit(i: APIModalSubmitInteraction, button: Button, member
         [button_(ids.enter(button.id), c.retry, ButtonStyle.Primary)],
       );
     }
+    const { matches } = outcome;
 
     const granted: Code[] = [];
     const already: Code[] = [];
@@ -421,12 +434,19 @@ async function onCodeSubmit(i: APIModalSubmitInteraction, button: Button, member
 
 // ---------- Panel manager (right click > Apps > Manage this panel) ----------
 
-const spoiler = (plain: string | null, lang: Lang) =>
-  plain ? `||${plain.replace(/\|/g, "")}||` : tr(lang)("unreadable (old format, set a new one)", "illisible (ancien format, à redéfinir)");
+type Visible = (code: Code) => Promise<boolean>;
 
-function codeLine(code: Code, lang: Lang): string {
+/** The code in a spoiler, unless it hands out more than the actor may grant. */
+async function spoiler(code: Code, visible: Visible, lang: Lang): Promise<string> {
+  const t = tr(lang);
+  if (!(await visible(code))) return t("hidden (above your permissions)", "masqué (au-dessus de tes permissions)");
+  const plain = service.readCode(code);
+  return plain ? `||${plain.replace(/\|/g, "")}||` : t("unreadable (old format, set a new one)", "illisible (ancien format, à redéfinir)");
+}
+
+async function codeLine(code: Code, visible: Visible, lang: Lang): Promise<string> {
   const name = code.name ? `**${code.name}** · ` : "";
-  return `${name}${spoiler(service.readCode(code), lang)} → <@&${code.role_id}>${code.channel_id ? ` · <#${code.channel_id}>` : ""}`;
+  return `${name}${await spoiler(code, visible, lang)} → <@&${code.role_id}>${code.channel_id ? ` · <#${code.channel_id}>` : ""}`;
 }
 
 const dashboardLink = (panel: Panel, lang: Lang): APIButtonComponent => ({
@@ -436,8 +456,9 @@ const dashboardLink = (panel: Panel, lang: Lang): APIButtonComponent => ({
   label: tr(lang)("Dashboard", "Interface web"),
 });
 
-async function panelView(panel: Panel, lang: Lang): Promise<APIInteractionResponseCallbackData> {
+async function panelView(panel: Panel, lang: Lang, actor: service.Actor): Promise<APIInteractionResponseCallbackData> {
   const t = tr(lang);
+  const visible = await service.codeAccess(panel.guild_id, actor);
   const buttons = await store.panelButtons(panel.id);
   const codes = await store.panelCodes(panel.id);
   const lines = [`### ⚙️ ${panel.title}`, `-# <#${panel.channel_id}>`];
@@ -445,7 +466,7 @@ async function panelView(panel: Panel, lang: Lang): Promise<APIInteractionRespon
   for (const b of buttons) {
     const list = codes.get(b.id) ?? [];
     lines.push("", `${b.enabled ? "🟢" : "⚪"} **${b.emoji ? `${b.emoji} ` : ""}${b.label}**`);
-    for (const code of list) lines.push(`-# ${codeLine(code, lang)}`);
+    for (const code of list) lines.push(`-# ${await codeLine(code, visible, lang)}`);
   }
   const extra: APIComponentInContainer[] = [
     {
@@ -470,8 +491,9 @@ async function panelView(panel: Panel, lang: Lang): Promise<APIInteractionRespon
   return card(COLORS.info, truncate(lines.join("\n"), 3800), [button_(ids.pm("text", panel.id), t("Edit the title and text", "Modifier le titre et le texte")), button_(ids.pm("stats", panel.id), t("Stats", "Statistiques")), dashboardLink(panel, lang)], extra);
 }
 
-async function buttonView(button: Button, lang: Lang): Promise<APIInteractionResponseCallbackData> {
+async function buttonView(button: Button, lang: Lang, actor: service.Actor): Promise<APIInteractionResponseCallbackData> {
   const c = common(lang);
+  const visible = await service.codeAccess(button.guild_id, actor);
   const codes = await store.buttonCodes(button.id);
   const lines = [
     `### ${button.emoji ? `${button.emoji} ` : ""}${button.label}`,
@@ -480,7 +502,7 @@ async function buttonView(button: Button, lang: Lang): Promise<APIInteractionRes
   ];
   if (button.description) lines.push(`${c.t("Text", "Texte")}${c.sep}${button.description}`);
   lines.push("");
-  for (const code of codes) lines.push(`• ${codeLine(code, lang)}`);
+  for (const code of codes) lines.push(`• ${await codeLine(code, visible, lang)}`);
   if (codes.length > 1) lines.push("", c.t("-# The code typed decides the role.", "-# Le code tapé détermine le rôle."));
 
   const extra: APIComponentInContainer[] = [
@@ -513,11 +535,12 @@ async function buttonView(button: Button, lang: Lang): Promise<APIInteractionRes
   );
 }
 
-function codeView(code: Code, lang: Lang): APIInteractionResponseCallbackData {
+async function codeView(code: Code, lang: Lang, actor: service.Actor): Promise<APIInteractionResponseCallbackData> {
   const c = common(lang);
+  const visible = await service.codeAccess(code.guild_id, actor);
   const lines = [
     `### ${code.name ?? "Code"}`,
-    `Code${c.sep}${spoiler(service.readCode(code), lang)}`,
+    `Code${c.sep}${await spoiler(code, visible, lang)}`,
     `${c.t("Role", "Rôle")}${c.sep}<@&${code.role_id}>`,
     `${c.t("Channel", "Salon")}${c.sep}${
       code.channel_id
@@ -549,18 +572,19 @@ async function onManager(i: APIMessageComponentInteraction, action: string, id: 
   const c = common(lang);
   const member = i.member!;
   if (!canManageGuild(member.permissions)) return ephemeral(errorCard(c.notAdmin));
+  const actor = { id: member.user.id };
   const value = "values" in i.data ? i.data.values[0] : undefined;
 
   if (action === "home" || action === "text" || action === "pick" || action === "stats") {
     const panel = await store.getPanel(id);
     if (!panel || panel.guild_id !== i.guild_id) return ephemeral(errorCard(c.noPanel));
-    if (action === "home") return within(i, "update", () => panelView(panel, lang));
+    if (action === "home") return within(i, "update", () => panelView(panel, lang, actor));
     if (action === "stats") return within(i, "update", () => panelStatsView(panel, lang));
     if (action === "text") return { type: InteractionResponseType.Modal, data: panelModal(ids.pm("textok", panel.id), lang, panel) };
     if (value === "add") return { type: InteractionResponseType.Modal, data: newButtonModal(panel.id, lang) };
     const button = value ? await store.getButton(value) : undefined;
     if (!button || button.panel_id !== panel.id) return ephemeral(errorCard(c.noButton));
-    return within(i, "update", () => buttonView(button, lang));
+    return within(i, "update", () => buttonView(button, lang, actor));
   }
 
   if (["viewbtn", "editbtn", "togglebtn", "delbtn", "delbtnok", "pickcode", "btnstats"].includes(action)) {
@@ -568,13 +592,13 @@ async function onManager(i: APIMessageComponentInteraction, action: string, id: 
     if (!button || button.guild_id !== i.guild_id) return ephemeral(errorCard(c.noButton));
     switch (action) {
       case "viewbtn":
-        return within(i, "update", () => buttonView(button, lang));
+        return within(i, "update", () => buttonView(button, lang, actor));
       case "btnstats":
         return within(i, "update", () => buttonStatsView(button, lang));
       case "editbtn":
         return { type: InteractionResponseType.Modal, data: editButtonModal(button, lang) };
       case "togglebtn":
-        return within(i, "update", async () => buttonView(await service.updateButton(button, { label: button.label, enabled: !button.enabled }), lang));
+        return within(i, "update", async () => buttonView(await service.updateButton(button, { label: button.label, enabled: !button.enabled }), lang, actor));
       case "delbtn": {
         const codes = await store.buttonCodes(button.id);
         return within(i, "update", async () =>
@@ -583,15 +607,15 @@ async function onManager(i: APIMessageComponentInteraction, action: string, id: 
       }
       case "delbtnok":
         return within(i, "update", async () => {
-          await service.deleteButton(button);
+          await service.deleteButton(button, actor);
           const panel = await store.getPanel(button.panel_id);
-          return panel ? panelView(panel, lang) : card(COLORS.muted, c.t("Button deleted.", "Bouton supprimé."));
+          return panel ? panelView(panel, lang, actor) : card(COLORS.muted, c.t("Button deleted.", "Bouton supprimé."));
         });
       case "pickcode": {
         if (value === "add") return { type: InteractionResponseType.Modal, data: newCodeModal(button.id, lang) };
         const code = value ? await store.getCode(value) : undefined;
         if (!code || code.button_id !== button.id) return ephemeral(errorCard(c.noCode));
-        return within(i, "update", async () => codeView(code, lang));
+        return within(i, "update", async () => codeView(code, lang, actor));
       }
     }
   }
@@ -600,6 +624,9 @@ async function onManager(i: APIMessageComponentInteraction, action: string, id: 
   if (!code || code.guild_id !== i.guild_id) return ephemeral(errorCard(c.noCode));
   switch (action) {
     case "editcode":
+      if (!(await (await service.codeAccess(code.guild_id, actor))(code))) {
+        return ephemeral(errorCard(c.t("This code hands out a role or a channel above your own permissions.", "Ce code donne un rôle ou un salon au-dessus de tes permissions.")));
+      }
       return { type: InteractionResponseType.Modal, data: editCodeModal(code, service.readCode(code), lang) };
     case "delcode":
       return within(i, "update", async () =>
@@ -607,9 +634,9 @@ async function onManager(i: APIMessageComponentInteraction, action: string, id: 
       );
     case "delcodeok":
       return within(i, "update", async () => {
-        await service.deleteCode(code);
+        await service.deleteCode(code, actor);
         const button = await store.getButton(code.button_id);
-        return button ? buttonView(button, lang) : card(COLORS.muted, c.t("Code deleted.", "Code supprimé."));
+        return button ? buttonView(button, lang, actor) : card(COLORS.muted, c.t("Code deleted.", "Code supprimé."));
       });
   }
   return ephemeral(errorCard(c.t("Unknown action.", "Action inconnue.")));
@@ -763,10 +790,10 @@ async function onModal(i: APIModalSubmitInteraction): Promise<APIInteractionResp
       try {
         await service.publishPanel(panel.id, { force: true });
       } catch (err) {
-        await service.deletePanel(panel).catch(() => {});
+        await service.deletePanel(panel, actor).catch(() => {});
         throw err;
       }
-      return panelView(panel, lang);
+      return panelView(panel, lang, actor);
     });
   }
 
@@ -780,7 +807,7 @@ async function onModal(i: APIModalSubmitInteraction): Promise<APIInteractionResp
       try {
         await service.createButton(panel, { label }, { password: modalValue(i, "password"), roleId, channelId, managePermissions: true }, actor);
       } catch (err) {
-        await service.deletePanel(panel).catch(() => {});
+        await service.deletePanel(panel, actor).catch(() => {});
         throw err;
       }
       const [code] = await store.buttonCodes((await store.panelButtons(panel.id))[0]!.id);
@@ -816,6 +843,7 @@ async function onModal(i: APIModalSubmitInteraction): Promise<APIInteractionResp
             botName: modalValue(i, "botname") || null,
           }),
           lang,
+          actor,
         ),
       );
     }
@@ -827,7 +855,7 @@ async function onModal(i: APIModalSubmitInteraction): Promise<APIInteractionResp
         { password: modalValue(i, "password"), roleId: modalSelection(i, "role"), channelId, managePermissions: !!channelId },
         actor,
       );
-      return panelView(panel, lang);
+      return panelView(panel, lang, actor);
     });
   }
 
@@ -839,6 +867,7 @@ async function onModal(i: APIModalSubmitInteraction): Promise<APIInteractionResp
         buttonView(
           await service.updateButton(button, { label: modalValue(i, "label"), emoji: modalValue(i, "emoji") || null, description: modalValue(i, "description") }),
           lang,
+          actor,
         ),
       );
     }
@@ -849,7 +878,7 @@ async function onModal(i: APIModalSubmitInteraction): Promise<APIInteractionResp
         { password: modalValue(i, "password"), name: modalValue(i, "name") || null, roleId: modalSelection(i, "role"), channelId, managePermissions: !!channelId },
         actor,
       );
-      return buttonView(button, lang);
+      return buttonView(button, lang, actor);
     });
   }
 
@@ -869,7 +898,7 @@ async function onModal(i: APIModalSubmitInteraction): Promise<APIInteractionResp
         },
         actor,
       );
-      return codeView(updated, lang);
+      return codeView(updated, lang, actor);
     });
   }
   return ephemeral(errorCard(c.unknownForm));

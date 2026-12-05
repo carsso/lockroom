@@ -58,6 +58,8 @@ export interface Code {
   welcome_message: string | null;
   announce_unlocks: boolean;
   code_readable: boolean;
+  /** The viewer can't manage this code (role or channel above their permissions). */
+  locked?: boolean;
   imported_from: string | null;
   holders: number;
   last_unlock: string | null;
