@@ -8,6 +8,7 @@ import DiscordMessage, { type PreviewButton } from "../components/DiscordMessage
 import DiscordModal from "../components/DiscordModal.vue";
 import RoleChip from "../components/RoleChip.vue";
 import SearchSelect from "../components/SearchSelect.vue";
+import ImagePick from "../components/ImagePick.vue";
 import ListRefresh from "../components/ListRefresh.vue";
 import StatsCard from "../components/StatsCard.vue";
 import { channelChoices, channelName, mentionNames, roleOf } from "../guild";
@@ -27,7 +28,8 @@ const panel = ref<Panel | null>(null);
 const buttons = ref<Button[]>([]);
 const saving = ref(false);
 const deleting = ref(false);
-const form = reactive({ channelId: "", title: "", description: "", color: 0xf5a524, imageUrl: "", botName: "" });
+// imageUrl and botAvatarUrl hold the saved URL, a picked file as a data: URL, or "" for none.
+const form = reactive({ channelId: "", title: "", description: "", color: 0xf5a524, imageUrl: "", botName: "", botAvatarUrl: "" });
 const savedForm = ref("");
 
 /** The button being edited: a button id, "new", or nothing. */
@@ -59,6 +61,7 @@ function fillForm() {
       color: p.color,
       imageUrl: p.image_url ?? "",
       botName: p.bot_name ?? "",
+      botAvatarUrl: p.bot_avatar_url ?? "",
     });
   } else {
     form.channelId = d.value?.channels.find((c) => c.canPost)?.id ?? "";
@@ -121,12 +124,26 @@ const modalTitle = computed(() => (editing.value ? draft.value?.label || t.value
 
 // ---------- Panel ----------
 
-const panelBody = () => ({ ...form, imageUrl: form.imageUrl || null, botName: form.botName.trim() || null });
+// Files are sent only when changed.
+function panelBody() {
+  const { imageUrl, botAvatarUrl, ...rest } = form;
+  const p = panel.value;
+  return {
+    ...rest,
+    botName: form.botName.trim() || null,
+    ...(imageUrl !== (p?.image_url ?? "") ? { image: imageUrl || null } : {}),
+    ...(botAvatarUrl !== (p?.bot_avatar_url ?? "") ? { botAvatar: botAvatarUrl || null } : {}),
+  };
+}
 const serverBotName = computed(() => d.value?.bot.nick || d.value?.bot.username || "Lockroom");
 const webhookBlocked = computed(
-  () => !!form.botName.trim() && d.value?.channels.find((c) => c.id === form.channelId)?.canWebhook === false,
+  () => !!(form.botName.trim() || form.botAvatarUrl) && d.value?.channels.find((c) => c.id === form.channelId)?.canWebhook === false,
 );
-const nameWillRepost = computed(() => !!panel.value?.message_id && (form.botName.trim() || null) !== (panel.value.bot_name ?? null));
+const nameWillRepost = computed(
+  () =>
+    !!panel.value?.message_id &&
+    ((form.botName.trim() || null) !== (panel.value.bot_name ?? null) || form.botAvatarUrl !== (panel.value.bot_avatar_url ?? "")),
+);
 
 async function savePanel() {
   saving.value = true;
@@ -141,6 +158,8 @@ async function savePanel() {
       const moved = panel.value!.channel_id !== form.channelId;
       const { panel: updated } = await api<{ panel: Panel }>(`/panels/${panel.value!.id}`, { method: "PATCH", body: panelBody() });
       panel.value = updated;
+      form.imageUrl = updated.image_url ?? "";
+      form.botAvatarUrl = updated.bot_avatar_url ?? "";
       savedForm.value = JSON.stringify(form);
       toast(moved ? t.value.panel.moved : t.value.panel.updated);
     }
@@ -272,8 +291,9 @@ const uniqueRoles = (b: Button) => [...new Set(b.codes.map((c) => c.role_id))];
                 </div>
               </div>
               <div class="field">
-                <label for="p-img">{{ t.common.image }} <span class="faint">{{ t.common.optional }}</span></label>
-                <input id="p-img" v-model="form.imageUrl" class="input" type="url" :placeholder="t.common.imagePlaceholder" />
+                <span id="p-img-label" class="label">{{ t.common.image }} <span class="faint">{{ t.common.optional }}</span></span>
+                <ImagePick v-model="form.imageUrl" labelledby="p-img-label" />
+                <p class="help">{{ t.panel.imageHelp }}</p>
               </div>
               <div class="field">
                 <label for="p-bot">{{ t.panel.panelBotNameLabel }} <span class="faint">{{ t.common.optional }}</span></label>
@@ -283,6 +303,11 @@ const uniqueRoles = (b: Button) => [...new Set(b.codes.map((c) => c.role_id))];
                   <a :href="d.bot.inviteUrl" target="_blank" rel="noopener" @click="invited()">{{ t.guild.missingFix }}</a>
                 </p>
                 <p v-else class="help">{{ nameWillRepost ? t.panel.panelBotNameRepost : t.panel.panelBotNameHelp }}</p>
+              </div>
+              <div class="field">
+                <span id="p-avatar-label" class="label">{{ t.panel.panelBotAvatarLabel }} <span class="faint">{{ t.common.optional }}</span></span>
+                <ImagePick v-model="form.botAvatarUrl" labelledby="p-avatar-label" round :placeholder="d.bot.avatarUrl" />
+                <p class="help">{{ t.panel.panelBotAvatarHelp }}</p>
               </div>
             </div>
             <div class="form-actions">
@@ -378,7 +403,7 @@ const uniqueRoles = (b: Button) => [...new Set(b.codes.map((c) => c.role_id))];
               :lang="d.guild.lang"
               :highlight="highlight"
               :author="form.botName.trim() || serverBotName"
-              :avatar-url="d.bot.avatarUrl"
+              :avatar-url="form.botAvatarUrl || d.bot.avatarUrl"
             />
             <template v-if="modalTitle">
               <p class="eyebrow">{{ t.panel.previewModal }}</p>

@@ -10,7 +10,6 @@ const ch = (id: string, name: string, type: number, position: number, parentId: 
   type,
   position,
   parentId,
-  canLock: true,
   canPost: true,
   canWebhook: true,
 });

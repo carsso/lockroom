@@ -11,9 +11,11 @@ export interface Panel {
   color: number;
   image_url: string | null;
   bot_name: string | null;
+  bot_avatar_url: string | null;
   webhook_id: string | null;
   /** Encrypted with ENCRYPTION_KEY. */
   webhook_token: string | null;
+  /** Webhook author the message was posted as ("name\navatar URL"); null when posted by the bot. */
   posted_as: string | null;
   created_at: Date;
   updated_at: Date;
@@ -47,11 +49,9 @@ export interface Code {
   name: string | null;
   role_id: string;
   role_managed: boolean;
-  channel_id: string | null;
-  manage_permissions: boolean;
-  everyone_overwrite: { allow: string; deny: string } | null;
+  /** Arrivals are announced there; null for none. */
+  announce_channel_id: string | null;
   welcome_message: string | null;
-  announce_unlocks: boolean;
   password_hash: string | null;
   password_enc: string | null;
   imported_from: string | null;

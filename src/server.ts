@@ -3,6 +3,7 @@ import { InteractionType, type APIInteraction } from "discord-api-types/v10";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { secureHeaders } from "hono/secure-headers";
+import { panelImage } from "./panels/service.js";
 import { readFile } from "node:fs/promises";
 import { config, secureCookies } from "./config.js";
 import { handleInteraction } from "./discord/interactions.js";
@@ -81,6 +82,17 @@ app.post(
 app.route("/auth", auth);
 app.get("/api/legal", (c) => c.json(config.legal));
 app.route("/api", api);
+
+// Public: Discord fetches panel images from here. The hash in the path changes with the image.
+app.get("/images/panels/:id/:file", async (c) => {
+  const m = /^([0-9a-f]{16})\.(png|jpg|gif|webp)$/.exec(c.req.param("file"));
+  const image = m ? await panelImage(c.req.param("id"), m[1]!) : null;
+  if (!image) return c.text("Not found", 404);
+  return c.body(new Uint8Array(image.data), 200, {
+    "content-type": `image/${image.type}`,
+    "cache-control": "public, max-age=31536000, immutable",
+  });
+});
 
 // Built Vue app; unknown paths fall back to index.html for client-side routing.
 app.use("/assets/*", serveStatic({ root: new URL("./", webRoot).pathname }));

@@ -4,7 +4,7 @@
  *   node dist/import/easy-roles.js --dir ./export [--guild <id>] [--apply] [--delete-old]
  *
  * Each easy-roles menu message becomes a Lockroom panel, each password-protected button a button
- * with one code that reuses the existing role. Channel permissions are left as they are.
+ * with one code that reuses the existing role.
  */
 import { join } from "node:path";
 import { parseArgs } from "node:util";

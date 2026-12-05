@@ -277,6 +277,8 @@ p {
 .field {
   display: grid;
   gap: 6px;
+  /* A field stretched by its grid row keeps its rows packed at the top. */
+  align-content: start;
 }
 
 .field > label,

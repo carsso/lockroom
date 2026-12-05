@@ -105,7 +105,7 @@ const updated = () => new Date(`${UPDATED}T12:00:00`).toLocaleDateString(lang.va
 
           <h3>Configuration des serveurs</h3>
           <p>
-            Pour chaque serveur, Lockroom garde son identifiant, son nom, son icône et la configuration des panneaux, boutons et codes. Les codes
+            Pour chaque serveur, Lockroom garde son identifiant, son nom, son icône et la configuration des panneaux (avec leur image), boutons et codes. Les codes
             sont chiffrés en base. Ces données restent tant que le serveur utilise Lockroom, et sont conservées si le bot est retiré, pour
             retrouver la configuration s'il revient. Les gestionnaires du serveur peuvent les télécharger en JSON, et le propriétaire ou un admin
             peut tout supprimer, depuis la page du serveur ou depuis l'accueil si le bot a été retiré.
@@ -200,7 +200,7 @@ const updated = () => new Date(`${UPDATED}T12:00:00`).toLocaleDateString(lang.va
 
           <h3>Server configuration</h3>
           <p>
-            For each server, Lockroom keeps its ID, name, icon and the configuration of panels, buttons and codes. Codes are encrypted in the
+            For each server, Lockroom keeps its ID, name, icon and the configuration of panels (with their image), buttons and codes. Codes are encrypted in the
             database. This data stays while the server uses Lockroom, and is kept if the bot is removed so the configuration comes back if the
             bot returns. Server managers can download it as JSON, and the owner or an administrator can delete all of it, from the server's page
             or from the home page once the bot is gone.

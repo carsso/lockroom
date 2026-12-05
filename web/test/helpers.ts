@@ -73,7 +73,7 @@ export const bodiesOf = (fn: ReturnType<typeof mockFetch>, method: string, url: 
   fn.mock.calls.filter(([u, init]) => (init?.method ?? "GET") === method && String(u) === url).map(([, init]) => JSON.parse(String(init!.body)));
 
 export function channel(over: Partial<Channel> = {}): Channel {
-  return { id: "c1", name: "general", type: 0, parentId: null, position: 0, canLock: true, canPost: true, canWebhook: true, ...over };
+  return { id: "c1", name: "general", type: 0, parentId: null, position: 0, canPost: true, canWebhook: true, ...over };
 }
 
 export function role(over: Partial<Role> = {}): Role {
@@ -91,6 +91,7 @@ export function panel(over: Partial<Panel> = {}): Panel {
     color: 0xf5a524,
     image_url: null,
     bot_name: null,
+    bot_avatar_url: null,
     posted_as: null,
     ...over,
   };
@@ -103,10 +104,8 @@ export function code(over: Partial<Code> = {}): Code {
     name: null,
     role_id: "r1",
     role_managed: false,
-    channel_id: null,
-    manage_permissions: true,
+    announce_channel_id: null,
     welcome_message: null,
-    announce_unlocks: false,
     code_readable: true,
     imported_from: null,
     last_unlock: null,

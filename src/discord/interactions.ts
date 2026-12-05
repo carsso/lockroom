@@ -23,7 +23,7 @@ import {
   type RESTPutAPIApplicationCommandsJSONBody,
 } from "discord-api-types/v10";
 import { config } from "../config.js";
-import { langOf, tr, type Lang } from "../i18n.js";
+import { langOf, tr, tx, type Lang } from "../i18n.js";
 import * as service from "../panels/service.js";
 import * as store from "../panels/store.js";
 import { UserError, type Button, type Code, type Panel } from "../panels/types.js";
@@ -31,7 +31,6 @@ import {
   attemptsLeft,
   button as button_,
   card,
-  channelLink,
   codeModal,
   COLORS,
   editButtonModal,
@@ -42,24 +41,24 @@ import {
   newButtonModal,
   newCodeModal,
   panelModal,
-  protectModal,
   releaseButton,
+  settingsModal,
   truncate,
 } from "./components.js";
 import { canManageGuild } from "./permissions.js";
-import { rest } from "./rest.js";
+import { botMember, rest } from "./rest.js";
 import { logError } from "../log.js";
 
 const MANAGE_GUILD = String(1n << 5n);
 const MANAGE_COMMAND = { en: "Manage this panel", fr: "Gérer ce panneau" };
-const CMD = { panel: "panel", protect: "protect", dashboard: "dashboard", stats: "stats" };
+const CMD = { panel: "panel", settings: "settings", dashboard: "dashboard", stats: "stats" };
 
 const commands: RESTPutAPIApplicationCommandsJSONBody = [
   {
     type: ApplicationCommandType.ChatInput,
     name: "lockroom",
-    description: "Code-protected roles and channels",
-    description_localizations: { fr: "Rôles et salons protégés par code" },
+    description: "Roles handed out with a code",
+    description_localizations: { fr: "Rôles distribués par code" },
     default_member_permissions: MANAGE_GUILD,
     contexts: [InteractionContextType.Guild],
     integration_types: [ApplicationIntegrationType.GuildInstall],
@@ -73,27 +72,10 @@ const commands: RESTPutAPIApplicationCommandsJSONBody = [
       },
       {
         type: ApplicationCommandOptionType.Subcommand,
-        name: CMD.protect,
-        name_localizations: { fr: "proteger" },
-        description: "Protect a channel with a code and post its panel here",
-        description_localizations: { fr: "Protège un salon par un code et poste son panneau ici" },
-        options: [
-          {
-            type: ApplicationCommandOptionType.Channel,
-            name: "channel",
-            name_localizations: { fr: "salon" },
-            description: "The channel to protect",
-            description_localizations: { fr: "Le salon à protéger" },
-            required: true,
-            channel_types: service.PROTECTABLE_CHANNEL_TYPES as never,
-          },
-          {
-            type: ApplicationCommandOptionType.Role,
-            name: "role",
-            description: "Role assigned with the right code (otherwise Lockroom creates one)",
-            description_localizations: { fr: "Rôle attribué avec le bon code (sinon Lockroom en crée un)" },
-          },
-        ],
+        name: CMD.settings,
+        name_localizations: { fr: "reglages" },
+        description: "Server settings: log channel, language, bot name and avatar",
+        description_localizations: { fr: "Réglages du serveur : salon des logs, langue, nom et avatar du bot" },
       },
       {
         type: ApplicationCommandOptionType.Subcommand,
@@ -215,6 +197,47 @@ function parseColor(input: string, fallback: number): number {
   return m ? parseInt(m[1]!, 16) : fallback;
 }
 
+function modalChecked(i: APIModalSubmitInteraction, customId: string): boolean {
+  return modalFields(i).find((c) => c.custom_id === customId)?.value === true;
+}
+
+const ATTACHMENT_HOSTS = ["cdn.discordapp.com", "media.discordapp.net"];
+
+/** A file uploaded in a modal, as a data: URL. Only fetched from Discord's CDN. */
+async function attachmentDataUrl(i: APIModalSubmitInteraction, customId: string): Promise<string | null> {
+  const id = modalSelection(i, customId);
+  const file = id ? i.data.resolved?.attachments?.[id] : undefined;
+  if (!file) return null;
+  if (file.size > service.MAX_AVATAR_BYTES) throw new UserError(tx("The image is too large (4 MB max).", "L'image est trop lourde (4 Mo maximum)."));
+  const url = new URL(file.url);
+  if (url.protocol !== "https:" || !ATTACHMENT_HOSTS.includes(url.hostname)) throw new UserError(tx("Unexpected file location.", "Emplacement de fichier inattendu."));
+  const res = await fetch(url, { redirect: "error", signal: AbortSignal.timeout(10_000) });
+  if (!res.ok) throw new UserError(tx("The file couldn't be downloaded.", "Le fichier n'a pas pu être téléchargé."));
+  const bytes = Buffer.from(await res.arrayBuffer());
+  if (bytes.length > service.MAX_AVATAR_BYTES) throw new UserError(tx("The image is too large (4 MB max).", "L'image est trop lourde (4 Mo maximum)."));
+  return `data:image/png;base64,${bytes.toString("base64")}`;
+}
+
+async function saveSettings(i: APIModalSubmitInteraction, guildId: string, lang: Lang): Promise<APIInteractionResponseCallbackData> {
+  const t = tr(lang);
+  const chosen = modalFields(i).find((c) => c.custom_id === "lang")?.value;
+  const avatar = modalChecked(i, "resetavatar") ? null : ((await attachmentDataUrl(i, "avatar")) ?? undefined);
+  const logChannelId = modalSelection(i, "log");
+  await service.updateGuildSettings(guildId, {
+    logChannelId,
+    language: chosen === "en" || chosen === "fr" ? chosen : null,
+    botName: modalValue(i, "botname").trim() || null,
+    botAvatar: avatar,
+  });
+  const lines = [
+    t("### ✅ Settings saved", "### ✅ Réglages enregistrés"),
+    `${t("Log channel: ", "Salon des logs : ")}${logChannelId ? `<#${logChannelId}>` : t("none", "aucun")}`,
+    `${t("Language: ", "Langue : ")}${chosen === "en" ? "English" : chosen === "fr" ? "Français" : t("server's Discord language", "langue Discord du serveur")}`,
+  ];
+  if (avatar !== undefined) lines.push(avatar ? t("New bot avatar set.", "Nouvel avatar du bot appliqué.") : t("Bot avatar reset.", "Avatar du bot réinitialisé."));
+  return card(COLORS.success, lines.join("\n"));
+}
+
 // ---------- Dispatcher ----------
 
 const localeOf = (i: APIInteraction) => langOf("locale" in i ? i.locale : undefined);
@@ -252,7 +275,6 @@ function common(lang: Lang) {
     disabled: t("This button is disabled.", "Ce bouton est désactivé."),
     unknownForm: t("Unknown form.", "Formulaire inconnu."),
     retry: t("Try again", "Réessayer"),
-    openChannel: t("Open the channel", "Ouvrir le salon"),
     back: t("Back", "Retour"),
     edit: t("Edit", "Modifier"),
     del: t("Delete", "Supprimer"),
@@ -280,11 +302,10 @@ async function onCommand(i: APIChatInputApplicationCommandInteraction): Promise<
     return within(i, "new", () => guildStatsView(guildId, lang));
   }
   if (sub?.name === CMD.panel) return { type: InteractionResponseType.Modal, data: panelModal(ids.newPanel(), lang) };
-  if (sub?.name === CMD.protect) {
-    const channelId = sub.options?.find((o) => o.name === "channel")?.value as string;
-    const roleId = (sub.options?.find((o) => o.name === "role")?.value as string | undefined) ?? null;
-    const channelName = i.data.resolved?.channels?.[channelId]?.name ?? c.t("Private channel", "Salon privé");
-    return { type: InteractionResponseType.Modal, data: protectModal(channelId, roleId, channelName, lang) };
+  if (sub?.name === CMD.settings) {
+    const [settings, me] = await Promise.all([store.guildSettings(i.guild_id), botMember(i.guild_id)]);
+    const defaults = { logChannelId: settings.log_channel_id, language: settings.language, botName: me.nick ?? null, botUsername: me.user.global_name ?? me.user.username };
+    return { type: InteractionResponseType.Modal, data: settingsModal(defaults, lang) };
   }
   return ephemeral(errorCard(c.t("Unknown subcommand.", "Sous-commande inconnue.")));
 }
@@ -349,18 +370,17 @@ function cooldownCard(until: Date, lang: Lang): APIInteractionResponseCallbackDa
   return card(COLORS.error, tr(lang)(`### ⏳ Too many incorrect codes\nTry again ${when}.`, `### ⏳ Trop de codes incorrects\nRéessaie ${when}.`));
 }
 
-function resultCard(granted: Code[], already: Code[], guildId: string, lang: Lang): APIInteractionResponseCallbackData {
+/** A correct code toggles its role: granted if missing, removed if the member had it. */
+function resultCard(granted: Code[], removed: Code[], lang: Lang): APIInteractionResponseCallbackData {
   const c = common(lang);
-  const lines = [granted.length ? c.t("### ✅ Correct code", "### ✅ Code correct") : c.t("### You already have this role", "### Tu as déjà ce rôle")];
+  const lines = [granted.length ? c.t("### ✅ Correct code", "### ✅ Code correct") : c.t("### Role removed", "### Rôle retiré")];
   for (const code of granted) lines.push(c.t(`Role <@&${code.role_id}> assigned.`, `Rôle <@&${code.role_id}> attribué.`));
-  for (const code of already) lines.push(c.t(`You already have the role <@&${code.role_id}>.`, `Tu as déjà le rôle <@&${code.role_id}>.`));
+  for (const code of removed) lines.push(c.t(`Role <@&${code.role_id}> removed.`, `Rôle <@&${code.role_id}> retiré.`));
+  if (granted.length) lines.push(c.t("-# Type the code again to leave the role.", "-# Retape le code pour quitter le rôle."));
   for (const code of granted) if (code.welcome_message) lines.push("", code.welcome_message);
-  const all = [...granted, ...already];
-  const withChannel = all.filter((x) => x.channel_id).slice(0, 4);
-  const links = withChannel.map((x) => channelLink(guildId, x.channel_id!, withChannel.length > 1 ? truncate(`${c.openChannel} ${x.name ?? ""}`.trim(), 80) : c.openChannel));
   // Single-role results get a way out; several roles would make too many buttons.
-  const release = all.length === 1 ? [releaseButton(all[0]!, lang)] : [];
-  return card(COLORS.success, lines.join("\n"), [...links, ...release]);
+  const release = granted.length === 1 && !removed.length ? [releaseButton(granted[0]!, lang)] : [];
+  return card(granted.length ? COLORS.success : COLORS.muted, lines.join("\n"), release);
 }
 
 async function onEnter(button: Button, member: APIInteractionGuildMember, lang: Lang): Promise<APIInteractionResponse> {
@@ -368,8 +388,6 @@ async function onEnter(button: Button, member: APIInteractionGuildMember, lang: 
   if (!button.enabled) return ephemeral(errorCard(c.disabled));
   const codes = await store.buttonCodes(button.id);
   if (!codes.length) return ephemeral(errorCard(c.inactive));
-  // With a single code, someone who already has the role doesn't need to type it again.
-  if (codes.length === 1 && member.roles.includes(codes[0]!.role_id)) return ephemeral(resultCard([], codes, button.guild_id, lang));
   const state = await store.attemptState(button.id, member.user.id, button.cooldown_seconds);
   if (state.blockedUntil) return ephemeral(cooldownCard(state.blockedUntil, lang));
   return { type: InteractionResponseType.Modal, data: codeModal(button, state.fails, lang) };
@@ -412,10 +430,13 @@ async function onCodeSubmit(i: APIModalSubmitInteraction, button: Button, member
     const { matches } = outcome;
 
     const granted: Code[] = [];
-    const already: Code[] = [];
+    const removed: Code[] = [];
     for (const code of matches) {
       if (member.roles.includes(code.role_id)) {
-        already.push(code);
+        await service.removeRole(code, userId, "Lockroom: code typed again");
+        await store.recordEvent(button.id, code.id, userId, "release");
+        void service.notify(button, code, userId, "release");
+        removed.push(code);
         continue;
       }
       await service.grantRole(code, userId);
@@ -423,7 +444,7 @@ async function onCodeSubmit(i: APIModalSubmitInteraction, button: Button, member
       void service.notify(button, code, userId, "unlock");
       granted.push(code);
     }
-    return resultCard(granted, already, button.guild_id, lang);
+    return resultCard(granted, removed, lang);
   });
 }
 
@@ -441,7 +462,7 @@ async function spoiler(code: Code, visible: Visible, lang: Lang): Promise<string
 
 async function codeLine(code: Code, visible: Visible, lang: Lang): Promise<string> {
   const name = code.name ? `**${code.name}** · ` : "";
-  return `${name}${await spoiler(code, visible, lang)} → <@&${code.role_id}>${code.channel_id ? ` · <#${code.channel_id}>` : ""}`;
+  return `${name}${await spoiler(code, visible, lang)} → <@&${code.role_id}>`;
 }
 
 const dashboardLink = (panel: Panel, lang: Lang): APIButtonComponent => ({
@@ -537,11 +558,7 @@ async function codeView(code: Code, lang: Lang, actor: service.Actor): Promise<A
     `### ${code.name ?? "Code"}`,
     `Code${c.sep}${await spoiler(code, visible, lang)}`,
     `${c.t("Role", "Rôle")}${c.sep}<@&${code.role_id}>`,
-    `${c.t("Channel", "Salon")}${c.sep}${
-      code.channel_id
-        ? `<#${code.channel_id}>${code.manage_permissions ? c.t(" (permissions managed by Lockroom)", " (permissions gérées par Lockroom)") : ""}`
-        : c.t("none", "aucun")
-    }`,
+    `${c.t("Arrivals announced in", "Arrivées annoncées dans")}${c.sep}${code.announce_channel_id ? `<#${code.announce_channel_id}>` : c.t("nowhere", "aucun salon")}`,
   ];
   return card(COLORS.info, lines.join("\n"), [
     button_(ids.pm("editcode", code.id), c.edit, ButtonStyle.Primary),
@@ -559,7 +576,6 @@ function cleanupNotes(codes: Code[], lang: Lang): string[] {
   const t = tr(lang);
   return [
     t("Roles stay: members keep them.", "Les rôles restent : les membres les gardent."),
-    codes.some((x) => x.manage_permissions) ? t("Channel permissions stay as they are.", "Les permissions des salons restent telles quelles.") : "",
   ];
 }
 
@@ -767,6 +783,8 @@ async function onModal(i: APIModalSubmitInteraction): Promise<APIInteractionResp
   const actor = { id: member.user.id };
   const panelChannelId = i.channel?.id ?? "";
 
+  if (parts[1] === "settings") return within(i, "new", () => saveSettings(i, guildId, lang));
+
   if (parts[1] === "newpanel") {
     return within(i, "new", async () => {
       await store.upsertGuild(guildId);
@@ -775,7 +793,6 @@ async function onModal(i: APIModalSubmitInteraction): Promise<APIInteractionResp
         title: modalValue(i, "title"),
         description: modalValue(i, "description"),
         color: parseColor(modalValue(i, "color"), 0xf5a524),
-        imageUrl: modalValue(i, "image") || null,
         botName: modalValue(i, "botname") || null,
       });
       // Posted empty so it can be right-clicked to add buttons.
@@ -786,34 +803,6 @@ async function onModal(i: APIModalSubmitInteraction): Promise<APIInteractionResp
         throw err;
       }
       return panelView(panel, lang, actor);
-    });
-  }
-
-  if (parts[1] === "create" && parts[2]) {
-    const channelId = parts[2];
-    const roleId = parts[3] && parts[3] !== "-" ? parts[3] : null;
-    return within(i, "new", async () => {
-      await store.upsertGuild(guildId);
-      const label = modalValue(i, "label");
-      const panel = await service.createPanel(guildId, { channelId: panelChannelId, title: label, description: modalValue(i, "description") });
-      try {
-        await service.createButton(panel, { label }, { password: modalValue(i, "password"), roleId, channelId, managePermissions: true }, actor);
-      } catch (err) {
-        await service.deletePanel(panel, actor).catch(() => {});
-        throw err;
-      }
-      const [code] = await store.buttonCodes((await store.panelButtons(panel.id))[0]!.id);
-      return card(
-        COLORS.success,
-        [
-          c.t(`### <#${channelId}> is protected`, `### <#${channelId}> est protégé`),
-          c.t(`Panel posted here. The right code assigns <@&${code!.role_id}>.`, `Panneau publié ici. Le bon code attribue <@&${code!.role_id}>.`),
-          c.t(
-            `-# To edit it: right-click the panel > Apps > ${MANAGE_COMMAND.en}.`,
-            `-# Pour modifier : clic droit sur le panneau > Applications > ${MANAGE_COMMAND.fr}.`,
-          ),
-        ].join("\n"),
-      );
     });
   }
 
@@ -831,7 +820,6 @@ async function onModal(i: APIModalSubmitInteraction): Promise<APIInteractionResp
             title: modalValue(i, "title"),
             description: modalValue(i, "description"),
             color: parseColor(modalValue(i, "color"), panel.color),
-            imageUrl: modalValue(i, "image") || null,
             botName: modalValue(i, "botname") || null,
           }),
           lang,
@@ -840,11 +828,10 @@ async function onModal(i: APIModalSubmitInteraction): Promise<APIInteractionResp
       );
     }
     return within(i, "update", async () => {
-      const channelId = modalSelection(i, "channel");
       await service.createButton(
         panel,
         { label: modalValue(i, "label"), description: modalValue(i, "description") },
-        { password: modalValue(i, "password"), roleId: modalSelection(i, "role"), channelId, managePermissions: !!channelId },
+        { password: modalValue(i, "password"), roleId: modalSelection(i, "role"), announceChannelId: modalSelection(i, "channel") },
         actor,
       );
       return panelView(panel, lang, actor);
@@ -864,10 +851,9 @@ async function onModal(i: APIModalSubmitInteraction): Promise<APIInteractionResp
       );
     }
     return within(i, "update", async () => {
-      const channelId = modalSelection(i, "channel");
       await service.createCode(
         button,
-        { password: modalValue(i, "password"), name: modalValue(i, "name") || null, roleId: modalSelection(i, "role"), channelId, managePermissions: !!channelId },
+        { password: modalValue(i, "password"), name: modalValue(i, "name") || null, roleId: modalSelection(i, "role"), announceChannelId: modalSelection(i, "channel") },
         actor,
       );
       return buttonView(button, lang, actor);
@@ -878,15 +864,13 @@ async function onModal(i: APIModalSubmitInteraction): Promise<APIInteractionResp
     const code = await store.getCode(id);
     if (!code || code.guild_id !== guildId) return ephemeral(errorCard(c.noCode));
     return within(i, "update", async () => {
-      const channelId = modalSelection(i, "channel");
       const updated = await service.updateCode(
         code,
         {
           password: modalValue(i, "password"),
           name: modalValue(i, "name") || null,
           roleId: modalSelection(i, "role") ?? code.role_id,
-          channelId,
-          managePermissions: channelId === code.channel_id ? code.manage_permissions : !!channelId,
+          announceChannelId: modalSelection(i, "channel"),
         },
         actor,
       );

@@ -152,7 +152,7 @@ const buttonLink = (b: Button) => `/guilds/${props.gid}/panels/${b.panel_id}?but
         <p class="muted">{{ t.guild.emptyText }}</p>
         <RouterLink :to="`/guilds/${gid}/panels/new`" class="btn btn-primary">{{ t.guild.emptyCta }}</RouterLink>
         <p class="faint small">
-          {{ t.guild.emptyDiscord }} <span class="mono">{{ t.commands.protect }}</span> {{ t.guild.or }} <span class="mono">{{ t.commands.panel }}</span>
+          {{ t.guild.emptyDiscord }} <span class="mono">{{ t.commands.panel }}</span>
         </p>
       </section>
 
@@ -160,7 +160,7 @@ const buttonLink = (b: Button) => `/guilds/${props.gid}/panels/${b.panel_id}?but
 
       <section v-for="p in panels" :key="p.id" class="panel card">
         <div class="panel-preview">
-          <DiscordMessage :title="p.title" :description="p.description" :color="p.color" :image-url="p.image_url" :buttons="p.buttons" :names="names" :lang="d.guild.lang" :author="p.bot_name || d.bot.nick || d.bot.username" :avatar-url="d.bot.avatarUrl" />
+          <DiscordMessage :title="p.title" :description="p.description" :color="p.color" :image-url="p.image_url" :buttons="p.buttons" :names="names" :lang="d.guild.lang" :author="p.bot_name || d.bot.nick || d.bot.username" :avatar-url="p.bot_avatar_url || d.bot.avatarUrl" />
         </div>
         <div class="panel-body">
           <div class="panel-head">
@@ -259,7 +259,7 @@ const buttonLink = (b: Button) => `/guilds/${props.gid}/panels/${b.panel_id}?but
         <h2>{{ t.guild.tipTitle }}</h2>
         <p class="muted small">{{ t.guild.tipBefore }}<strong>{{ t.guild.tipMenu(t.commands.manage) }}</strong>{{ t.guild.tipAfter }}</p>
         <p class="muted small">
-          <span class="mono">{{ t.commands.panel }}</span>{{ t.guild.tipPanel }}<span class="mono">{{ t.commands.protect }}</span>{{ t.guild.tipProtect }}
+          <span class="mono">{{ t.commands.panel }}</span>{{ t.guild.tipPanel }}
         </p>
       </section>
     </template>

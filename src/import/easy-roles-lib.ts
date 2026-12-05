@@ -2,7 +2,7 @@
 import { readFile } from "node:fs/promises";
 import { ComponentType, PermissionFlagsBits, Routes, type APIMessage } from "discord-api-types/v10";
 import { sql } from "../db.js";
-import { apiErrorCode, botGuilds, guildChannels, guildRoles, rest } from "../discord/rest.js";
+import { apiErrorCode, botGuilds, guildRoles, rest } from "../discord/rest.js";
 import { tr } from "../i18n.js";
 import * as service from "../panels/service.js";
 import * as store from "../panels/store.js";
@@ -41,8 +41,6 @@ interface PlannedButton {
   roleId: string;
   password: string;
   style: number;
-  channelId: string | null;
-  note?: string;
 }
 
 export interface PlannedPanel {
@@ -83,7 +81,7 @@ export async function plan(guilds: ExportedGuild[], secrets: Map<string, string>
       console.log(`⚠️  Server ${g.id}: Lockroom isn't installed there, skipped.`);
       continue;
     }
-    const [channels, roles] = await Promise.all([guildChannels(g.id), guildRoles(g.id)]);
+    const roles = await guildRoles(g.id);
     const t = tr(await service.guildLang(g.id));
     const roleName = (id: string) => roles.find((r) => r.id === id)?.name;
 
@@ -145,19 +143,12 @@ export async function plan(guilds: ExportedGuild[], secrets: Map<string, string>
             panel.warnings.push(`button "${button.label ?? roleName(state.roleId) ?? state.roleId}" has no secret code, skipped`);
             continue;
           }
-          const opened = channels.filter(
-            (ch) =>
-              "permission_overwrites" in ch &&
-              ch.permission_overwrites?.some((o) => o.id === state.roleId && (BigInt(o.allow) & PermissionFlagsBits.ViewChannel) !== 0n),
-          );
           panel.buttons.push({
             name: (button.label || roleName(state.roleId) || t("Button", "Bouton")).slice(0, 80),
             emoji: emojiString(button.emoji),
             roleId: state.roleId,
             password,
             style: button.style && button.style >= 1 && button.style <= 4 ? button.style : 1,
-            channelId: opened.length === 1 ? opened[0]!.id : null,
-            note: opened.length > 1 ? `opens ${opened.length} channels, no channel link set` : opened.length === 0 ? "no channel detected" : undefined,
           });
         }
         if (panel.buttons.length > MAX_BUTTONS_PER_PANEL) {
@@ -175,7 +166,7 @@ export function print(panels: PlannedPanel[]): void {
   for (const p of panels) {
     console.log(`\n📋 ${p.title}  (server ${p.guildId}, channel ${p.channelId}, message ${p.messageId})`);
     for (const l of p.buttons) {
-      console.log(`   🔘 ${l.emoji ?? ""} ${l.name} → role ${l.roleId}${l.channelId ? `, channel ${l.channelId}` : ""}${l.note ? ` (${l.note})` : ""}`);
+      console.log(`   🔘 ${l.emoji ?? ""} ${l.name} → role ${l.roleId}`);
     }
     for (const w of p.warnings) console.log(`   ⚠️  ${w}`);
   }
@@ -204,8 +195,8 @@ export async function apply(panels: PlannedPanel[], opts: { deleteOld?: boolean 
               values (${p.guildId}, ${panel.id}, ${position}, ${l.name}, ${l.emoji}, ${l.style}, true, ${source})
               returning id`;
             await tx`
-              insert into codes (guild_id, button_id, role_id, channel_id, manage_permissions, password_enc, imported_from)
-              values (${p.guildId}, ${b!.id}, ${l.roleId}, ${l.channelId}, false, ${service.encrypt(l.password)}, ${source})`;
+              insert into codes (guild_id, button_id, role_id, password_enc, imported_from)
+              values (${p.guildId}, ${b!.id}, ${l.roleId}, ${service.encrypt(l.password)}, ${source})`;
           });
         } catch (err) {
           console.error(`   ❌ ${l.name}: ${err instanceof Error ? err.message : err}`);

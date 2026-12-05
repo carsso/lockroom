@@ -1,6 +1,6 @@
 # Lockroom
 
-A Discord bot that gives members a role when they type the right code. The role can also open a private channel.
+A Discord bot that gives members a role when they type the right code. Lockroom never touches channel permissions: give the role access to a channel in Discord if you want one.
 
 ![Server overview with stats](docs/images/server.png)
 
@@ -8,7 +8,7 @@ A Discord bot that gives members a role when they type the right code. The role 
 
 - A **panel** is a message posted in a channel: a title, some text and buttons.
 - A **button** opens a small form where the member types a code.
-- A **code** assigns a role, and can open a channel.
+- A **code** assigns a role. Typing it again removes the role.
 
 A button usually has one code. Give it several codes and the code typed decides which role the member gets, so one "Join a club" button can serve every club.
 
@@ -21,7 +21,7 @@ A button usually has one code. Give it several codes and the code typed decides 
 - Stats per server, panel and button, on the dashboard and with `/lockroom stats`.
 - Codes are encrypted, and server admins can read them back.
 - Case, accents and extra spaces are ignored by default. Too many incorrect codes trigger a short lockout.
-- Lockroom can set the channel permissions itself. Deleting a code leaves them, and the roles, in place: members keep their access.
+- Arrivals can be announced in a channel of your choice. Editing or deleting a code leaves the role in place: members keep it.
 - English and French. Each member gets replies in their Discord language.
 - Custom bot name per server, and per panel.
 
@@ -58,7 +58,7 @@ Back up `ENCRYPTION_KEY` with the rest of your configuration. Without it, stored
 | Command | What it does |
 | --- | --- |
 | `/lockroom panel` | Posts an empty panel in the current channel |
-| `/lockroom protect channel [role]` | Protects a channel with a code in one step |
+| `/lockroom settings` | Log channel, language, bot name and avatar for the server |
 | `/lockroom stats` | Stats for the server |
 | `/lockroom dashboard` | Link to the web dashboard |
 | Right-click › Apps › Manage this panel | Edit the panel, its buttons and codes, see stats |

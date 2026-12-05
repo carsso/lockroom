@@ -87,6 +87,17 @@ describe("member flow", { skip: !hasDb }, () => {
     assert.deepEqual(events.map((e) => [e.kind, e.user_id]), [["fail", m.user.id], ["fail", m.user.id], ["cooldown", m.user.id]]);
   });
 
+  test("typing the code again removes the role, and the form opens even for a member who has it", async () => {
+    const { g, role, buttonId } = await seed({ password: "hush" });
+    const m = fake.addMember(g, [role.id]);
+    assert.equal((await enter(g.id, buttonId, memberOf(m.user.id, [role.id]))).json.type, InteractionResponseType.Modal);
+    const res = await submit(g.id, buttonId, memberOf(m.user.id, [role.id]), "hush");
+    assert.match(text(res.json), /Role removed/);
+    assert.ok(!m.roles.includes(role.id), "role removed on Discord");
+    const events = await sql<{ kind: string }[]>`select kind from events`;
+    assert.deepEqual(events.map((e) => e.kind), ["release"]);
+  });
+
   test("a member who has the role can remove it; one who doesn't is told so", async () => {
     const { g, role, codeId } = await seed();
     const m = fake.addMember(g, [role.id]);
@@ -128,6 +139,62 @@ describe("manager commands", { skip: !hasDb }, () => {
   function command(g: { id: string }, member: ReturnType<typeof memberOf>, sub: string) {
     return interact({ type: InteractionType.ApplicationCommand, guild_id: g.id, member, locale: "en-US", data: { type: 1, name: "lockroom", options: [{ type: 1, name: sub }] } });
   }
+
+  test("settings opens a form with the current values and saves them, avatar included", async () => {
+    const g = fake.addGuild();
+    const logs = fake.addChannel(g, { name: "logs" });
+    const owner = memberOf(g.owner_id, [], MANAGE);
+    const open = await command(g, owner, "settings");
+    assert.equal(open.json.type, InteractionResponseType.Modal);
+    assert.equal(open.json.data.custom_id, "lr:settings");
+    const ids = open.json.data.components.map((c: { component: { custom_id: string } }) => c.component.custom_id);
+    assert.deepEqual(ids, ["log", "lang", "botname", "avatar", "resetavatar"]);
+
+    const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(32)]);
+    const realFetch = globalThis.fetch;
+    const fetched: string[] = [];
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!url.startsWith("https://cdn.discordapp.com/")) return realFetch(input, init);
+      fetched.push(url);
+      return new Response(PNG);
+    }) as typeof fetch;
+    const fileId = snowflake();
+    const submit = (avatarUrl: string) =>
+      interact({
+        type: InteractionType.ModalSubmit,
+        guild_id: g.id,
+        member: owner,
+        locale: "fr",
+        data: {
+          custom_id: "lr:settings",
+          components: [
+            { type: 18, component: { type: 8, custom_id: "log", values: [logs.id] } },
+            { type: 18, component: { type: 21, custom_id: "lang", value: "fr" } },
+            { type: 18, component: { type: 4, custom_id: "botname", value: "Portier" } },
+            { type: 18, component: { type: 19, custom_id: "avatar", values: [fileId] } },
+            { type: 18, component: { type: 23, custom_id: "resetavatar", value: false } },
+          ],
+          resolved: { attachments: { [fileId]: { id: fileId, filename: "a.png", size: PNG.length, url: avatarUrl, proxy_url: avatarUrl } } },
+        },
+      });
+    try {
+      const res = await submit(`https://cdn.discordapp.com/ephemeral-attachments/1/2/a.png`);
+      assert.match(text(res.json), /Réglages enregistrés/);
+      const [row] = await sql<{ log_channel_id: string; language: string }[]>`select log_channel_id, language from guilds where id = ${g.id}`;
+      assert.deepEqual([row!.log_channel_id, row!.language], [logs.id, "fr"]);
+      const patch = fake.callsTo("PATCH", /\/members\/@me$/).map((c) => c.body as { nick?: string; avatar?: string });
+      assert.ok(patch.some((b) => b.nick === "Portier"));
+      assert.ok(patch.some((b) => b.avatar === `data:image/png;base64,${PNG.toString("base64")}`));
+      assert.equal(fetched.length, 1);
+
+      const elsewhere = await submit("https://evil.example.test/a.png");
+      assert.match(text(elsewhere.json), /Emplacement de fichier inattendu/);
+      assert.equal(fetched.length, 1, "files are only fetched from Discord's CDN");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
 
   test("commands need Manage Server", async () => {
     const g = fake.addGuild();
@@ -313,24 +380,26 @@ describe("panel manager", { skip: !hasDb }, () => {
     assert.match(text((await form(g.id, owner, "lr:pm:nope:x", {})).json), /Unknown form/);
   });
 
-  test("/lockroom protect locks a channel with a new role", async () => {
+  test("there is no channel protection any more: protect and its form are gone", async () => {
     const { g, owner, channel } = await setup();
-    const open = await interact({
+    const res = await interact({
       type: InteractionType.ApplicationCommand,
       guild_id: g.id,
       member: owner,
       locale: "en-US",
       data: { type: 1, name: "lockroom", options: [{ type: 1, name: "protect", options: [{ type: 7, name: "channel", value: channel.id }] }] },
     });
-    assert.equal(open.json.type, InteractionResponseType.Modal);
-    const customId: string = open.json.data.custom_id;
-    const target = fake.addChannel(g);
-    const res = await form(g.id, owner, customId, { label: "Secret room", description: "", password: "hush" }, {}, target.id);
-    assert.match(text(res.json), /is protected/);
-    const [code] = await sql<{ role_id: string; channel_id: string; manage_permissions: boolean }[]>`select role_id, channel_id, manage_permissions from codes where channel_id is not null`;
-    assert.equal(code!.channel_id, channel.id);
-    assert.equal(code!.manage_permissions, true);
-    assert.ok(g.roles.some((r) => r.id === code!.role_id), "Lockroom created the role");
-    assert.ok(channel.permission_overwrites.some((o) => o.id === code!.role_id), "the role opens the channel");
+    assert.match(text(res.json), /Unknown subcommand/);
+    assert.match(text((await form(g.id, owner, `lr:create:${channel.id}:-`, { label: "X", password: "x" })).json), /Unknown form/);
+  });
+
+  test("a code's channel only receives announcements: its permissions are never touched", async () => {
+    const { g, owner, buttonId, role } = await setup();
+    const room = fake.addChannel(g, { name: "arrivals" });
+    await form(g.id, owner, `lr:pm:addcodeok:${buttonId}`, { password: "hush", name: "" }, { role: role.id, channel: room.id });
+    const [code] = await sql<{ announce_channel_id: string }[]>`select announce_channel_id from codes where announce_channel_id is not null`;
+    assert.equal(code!.announce_channel_id, room.id);
+    assert.equal(room.permission_overwrites.length, 0);
+    assert.equal(fake.callsTo("PUT", /\/permissions\//).length + fake.callsTo("DELETE", /\/permissions\//).length, 0);
   });
 });

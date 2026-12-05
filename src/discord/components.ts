@@ -1,5 +1,6 @@
 import {
   ButtonStyle,
+  ChannelType,
   ComponentType,
   MessageFlags,
   SelectMenuDefaultValueType,
@@ -25,8 +26,8 @@ export const ids = {
   enter: (buttonId: string) => `lr:enter:${buttonId}`,
   code: (buttonId: string) => `lr:code:${buttonId}`,
   release: (codeId: string) => `lr:release:${codeId}`,
-  create: (channelId: string, roleId: string | null) => `lr:create:${channelId}:${roleId ?? "-"}`,
   newPanel: () => "lr:newpanel",
+  settings: () => "lr:settings",
   // Panel manager (message context menu)
   pm: (action: string, id: string) => `lr:pm:${action}:${id}`,
 };
@@ -110,10 +111,6 @@ export function card(
 
 export const errorCard = (text: string) => card(COLORS.error, `### ❌ ${text}`);
 
-export function channelLink(guildId: string, channelId: string, label: string): APIButtonComponent {
-  return { type: ComponentType.Button, style: ButtonStyle.Link, url: `https://discord.com/channels/${guildId}/${channelId}`, label };
-}
-
 export function releaseButton(code: Code, lang: Lang): APIButtonComponent {
   return { type: ComponentType.Button, style: ButtonStyle.Secondary, custom_id: ids.release(code.id), label: tr(lang)("Remove my role", "Retirer mon rôle") };
 }
@@ -164,18 +161,20 @@ export function attemptsLeft(n: number, lang: Lang): string {
   return tr(lang)(`${n} attempt${s} left before a lockout.`, `${n} essai${s} restant${s} avant blocage.`);
 }
 
-const channelSelect = (lang: Lang, value?: string | null) =>
+/** Where arrivals are announced. Lockroom never touches channel permissions. */
+const announceSelect = (lang: Lang, value?: string | null) =>
   labeled(
-    tr(lang)("Channel (optional)", "Salon (facultatif)"),
+    tr(lang)("Announce arrivals in (optional)", "Annoncer les arrivées dans (facultatif)"),
     {
       type: ComponentType.ChannelSelect,
       custom_id: "channel",
+      channel_types: [ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.GuildVoice],
       required: false,
       min_values: 0,
       max_values: 1,
       default_values: value ? [{ id: value, type: SelectMenuDefaultValueType.Channel }] : undefined,
     },
-    tr(lang)("Lockroom hides it from @everyone and shows it to the role.", "Lockroom le cache à @everyone et l'affiche pour le rôle."),
+    tr(lang)("Posts “👋 @member joined @role” there.", "Y poste « 👋 @membre a rejoint @rôle ».")
   );
 
 const roleSelect = (lang: Lang, value?: string | null) =>
@@ -192,16 +191,51 @@ const roleSelect = (lang: Lang, value?: string | null) =>
     tr(lang)("Leave empty and Lockroom creates a role.", "Laisse vide pour que Lockroom crée un rôle."),
   );
 
-/** /lockroom protect: a panel with one button and one code. */
-export function protectModal(channelId: string, roleId: string | null, defaultLabel: string, lang: Lang): APIModalInteractionResponseCallbackData {
+export interface SettingsDefaults {
+  logChannelId: string | null;
+  language: Lang | null;
+  botName: string | null;
+  botUsername: string;
+}
+
+/** /lockroom settings: the same server settings as on the dashboard. */
+export function settingsModal(cur: SettingsDefaults, lang: Lang): APIModalInteractionResponseCallbackData {
   const t = tr(lang);
+  const langOption = (value: string, label: string, description?: string) => ({ value, label, description, default: (cur.language ?? "auto") === value });
   return {
-    custom_id: ids.create(channelId, roleId),
-    title: t("Protect a channel", "Protéger un salon"),
+    custom_id: ids.settings(),
+    title: t("Lockroom settings", "Réglages Lockroom"),
     components: [
-      textField("label", t("Button label", "Texte du bouton"), { required: true, value: truncate(defaultLabel, 80), max: 80 }),
-      textField("password", "Code", { required: true, description: t("Case and accents will be ignored.", "Majuscules et accents seront ignorés.") }),
-      textField("description", t("Panel text (optional)", "Texte du panneau (facultatif)"), { paragraph: true, max: 2000 }),
+      labeled(
+        t("Log channel (optional)", "Salon des logs (facultatif)"),
+        {
+          type: ComponentType.ChannelSelect,
+          custom_id: "log",
+          channel_types: [ChannelType.GuildText, ChannelType.GuildAnnouncement],
+          required: false,
+          min_values: 0,
+          max_values: 1,
+          default_values: cur.logChannelId ? [{ id: cur.logChannelId, type: SelectMenuDefaultValueType.Channel }] : undefined,
+        },
+        t("Roles assigned and removed, lockouts. Empty: no log.", "Rôles attribués et retirés, blocages. Vide : pas de logs."),
+      ),
+      labeled(t("Language", "Langue"), {
+        type: ComponentType.RadioGroup,
+        custom_id: "lang",
+        required: true,
+        options: [
+          langOption("auto", t("Server's Discord language", "Langue Discord du serveur")),
+          langOption("en", "English"),
+          langOption("fr", "Français"),
+        ],
+      }, t("Panels, announcements and log. Replies follow each member's language.", "Panneaux, annonces et logs. Les réponses suivent la langue de chaque membre.")),
+      textField("botname", t("Bot name on this server", "Nom du bot sur ce serveur"), { value: cur.botName, max: 32, placeholder: cur.botUsername }),
+      labeled(
+        t("Bot avatar on this server", "Avatar du bot sur ce serveur"),
+        { type: ComponentType.FileUpload, custom_id: "avatar", required: false, min_values: 0, max_values: 1 },
+        t("PNG, JPEG, GIF or WebP, 4 MB max. Empty: unchanged.", "PNG, JPEG, GIF ou WebP, 4 Mo maximum. Vide : inchangé."),
+      ),
+      labeled(t("Back to the default avatar", "Revenir à l'avatar par défaut"), { type: ComponentType.Checkbox, custom_id: "resetavatar" }),
     ],
   };
 }
@@ -215,7 +249,6 @@ export function panelModal(customId: string, lang: Lang, panel?: Panel): APIModa
       textField("title", t("Title", "Titre"), { required: true, value: panel?.title, max: 200 }),
       textField("description", t("Text", "Texte"), { paragraph: true, value: panel?.description, max: 2000 }),
       textField("color", t("Color", "Couleur"), { value: panel ? `#${panel.color.toString(16).padStart(6, "0")}` : "#f5a524", max: 7, placeholder: "#f5a524" }),
-      textField("image", t("Image (https URL)", "Image (URL https)"), { value: panel?.image_url, max: 500 }),
       textField("botname", t("Bot name on this panel (optional)", "Nom du bot sur ce panneau (facultatif)"), {
         value: panel?.bot_name,
         max: 80,
@@ -231,10 +264,10 @@ export function newButtonModal(panelId: string, lang: Lang): APIModalInteraction
     custom_id: ids.pm("addbtnok", panelId),
     title: t("New button", "Nouveau bouton"),
     components: [
-      textField("label", t("Button label", "Texte du bouton"), { required: true, max: 80, placeholder: t("Staff channel", "Salon Staff") }),
+      textField("label", t("Button label", "Texte du bouton"), { required: true, max: 80, placeholder: t("Join the staff", "Rejoindre le staff") }),
       textField("password", "Code", { required: true }),
       roleSelect(lang),
-      channelSelect(lang),
+      announceSelect(lang),
       textField("description", t("Text under the button (optional)", "Texte sous le bouton (facultatif)"), { paragraph: true, max: 1000 }),
     ],
   };
@@ -262,7 +295,7 @@ export function newCodeModal(buttonId: string, lang: Lang): APIModalInteractionR
       textField("password", "Code", { required: true }),
       textField("name", t("Name (optional, only for admins)", "Nom (facultatif, visible des admins)"), { max: 80, placeholder: t("Team A", "Équipe A") }),
       roleSelect(lang),
-      channelSelect(lang),
+      announceSelect(lang),
     ],
   };
 }
@@ -280,7 +313,7 @@ export function editCodeModal(code: Code, plain: string | null, lang: Lang): API
       }),
       textField("name", t("Name (optional, only for admins)", "Nom (facultatif, visible des admins)"), { value: code.name, max: 80 }),
       roleSelect(lang, code.role_id),
-      channelSelect(lang, code.channel_id),
+      announceSelect(lang, code.announce_channel_id),
     ],
   };
 }

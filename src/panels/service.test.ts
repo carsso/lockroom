@@ -1,9 +1,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, test } from "node:test";
-import { eventually, fake, hasDb, reset, seed, service, snowflake, sql, store } from "../test/harness.js";
+import { discordRest, eventually, fake, hasDb, reset, seed, service, snowflake, sql, store } from "../test/harness.js";
 import type { Code } from "./types.js";
-
-const VIEW = 1n << 10n;
 
 async function owner(g: ReturnType<typeof fake.addGuild>) {
   fake.addMember(g, [], g.owner_id);
@@ -14,49 +12,40 @@ const code = async (id: string) => (await store.getCode(id))!;
 const button = async (id: string) => (await store.getButton(id))!;
 const panel = async (id: string) => (await store.getPanel(id))!;
 
-describe("channel protection", { skip: !hasDb }, () => {
+describe("channel permissions", { skip: !hasDb }, () => {
   beforeEach(reset);
 
-  test("hides the channel from @everyone, opens it to the role, and leaves it so when the code goes", async () => {
+  test("creating, editing or deleting a code never touches channel permissions", async () => {
     const { g, buttonId, role } = await seed();
     const actor = await owner(g);
-    const room = fake.addChannel(g, { type: 0, permission_overwrites: [{ id: g.id, type: 0, allow: "2048", deny: "0" }] });
-    const created = await service.createCode(await button(buttonId), { password: "room", roleId: role.id, channelId: room.id, managePermissions: true }, actor);
-
-    const ow = (id: string) => room.permission_overwrites.find((o) => o.id === id);
-    assert.ok(BigInt(ow(g.id)!.deny) & VIEW, "@everyone loses View Channel");
-    assert.equal(ow(g.id)!.allow, "2048", "its other permissions stay");
-    assert.ok(BigInt(ow(role.id)!.allow) & VIEW, "the role sees the channel");
-    assert.ok(ow(fake.appId), "the bot keeps access");
-
-    const before = structuredClone(room.permission_overwrites);
+    const first = fake.addChannel(g, { permission_overwrites: [{ id: g.id, type: 0, allow: "2048", deny: "0" }] });
+    const second = fake.addChannel(g);
+    const created = await service.createCode(await button(buttonId), { password: "x", roleId: role.id, announceChannelId: first.id }, actor);
+    const other = fake.addRole(g, { name: "Other", position: 1 });
+    discordRest.clearCache();
+    await service.updateCode(await code(created.id), { roleId: other.id, announceChannelId: second.id }, actor);
+    await service.createCode(await button(buttonId), { password: "y", roleId: role.id }, actor);
     await service.deleteCode(await code(created.id), actor);
-    assert.deepEqual(room.permission_overwrites, before);
-    assert.equal(fake.callsTo("DELETE", /\/permissions\//).length, 0);
+    assert.deepEqual(first.permission_overwrites, [{ id: g.id, type: 0, allow: "2048", deny: "0" }]);
+    assert.equal(second.permission_overwrites.length, 0);
+    assert.equal(fake.callsTo("PUT", /\/permissions\//).length + fake.callsTo("DELETE", /\/permissions\//).length, 0);
   });
 
-  test("deleting a button or a panel leaves channel permissions and roles alone", async () => {
+  test("the announcement channel must be one Lockroom can post in", async () => {
+    const { g, buttonId, role } = await seed();
+    const actor = await owner(g);
+    await assert.rejects(service.createCode(await button(buttonId), { password: "x", roleId: role.id, announceChannelId: snowflake() }, actor), /doesn't exist/);
+    const created = await service.createCode(await button(buttonId), { password: "x", roleId: role.id, announceChannelId: g.channels[0]!.id }, actor);
+    const updated = await service.updateCode(await code(created.id), { announceChannelId: null }, actor);
+    assert.equal(updated.announce_channel_id, null);
+  });
+
+  test("deleting a button or a panel leaves roles alone", async () => {
     const { g, buttonId, panelId, role } = await seed();
     const actor = await owner(g);
-    const room = fake.addChannel(g);
-    await service.createCode(await button(buttonId), { password: "x", roleId: role.id, channelId: room.id, managePermissions: true }, actor);
-    const before = structuredClone(room.permission_overwrites);
     await service.deleteButton(await button(buttonId), actor);
     await service.deletePanel(await panel(panelId), actor);
-    assert.deepEqual(room.permission_overwrites, before);
     assert.ok(g.roles.some((r) => r.id === role.id));
-  });
-
-  test("a code whose channel can't be set up is undone, with the role made for it", async () => {
-    const { g, buttonId } = await seed();
-    const actor = await owner(g);
-    const room = fake.addChannel(g);
-    const roles = g.roles.length;
-    fake.failNext("PUT", new RegExp(`/channels/${room.id}/permissions/${g.id}$`), 50013);
-    await assert.rejects(service.createCode(await button(buttonId), { password: "x", channelId: room.id, managePermissions: true }, actor));
-    assert.equal(fake.callsTo("POST", /\/roles$/).length, 1, "a role was made for the code");
-    assert.equal(g.roles.length, roles, "and deleted again");
-    assert.equal((await sql`select 1 from codes where channel_id = ${room.id}`).length, 0);
   });
 });
 
@@ -166,15 +155,15 @@ describe("notifications", { skip: !hasDb }, () => {
     assert.equal(fake.callsTo("POST", /\/channels\/\d+\/messages$/).length, 0);
   });
 
-  test("announces arrivals in the channel when the code asks for it, in the server's language", async () => {
+  test("announces arrivals in the code's announcement channel, in the server's language", async () => {
     const { g, buttonId, codeId, channel } = await seed();
     g.preferred_locale = "fr";
-    await sql`update codes set channel_id = ${channel.id}, announce_unlocks = true where id = ${codeId}`;
+    await sql`update codes set announce_channel_id = ${channel.id} where id = ${codeId}`;
     const userId = snowflake();
     await service.notify(await button(buttonId), await code(codeId), userId, "unlock");
     await eventually(() => fake.callsTo("POST", new RegExp(`/channels/${channel.id}/messages$`)).length === 1);
     const body = fake.callsTo("POST", new RegExp(`/channels/${channel.id}/messages$`))[0]!.body as { content: string; allowed_mentions: unknown };
-    assert.match(body.content, /a rejoint le salon/);
+    assert.match(body.content, /a rejoint <@&\d+>/);
     assert.deepEqual(body.allowed_mentions, { users: [userId] });
   });
 

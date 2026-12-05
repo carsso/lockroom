@@ -88,7 +88,7 @@ function publicPanel(panel: Panel) {
 }
 
 function publicCode<T extends Code>(code: T) {
-  const { password_hash, password_enc, everyone_overwrite, ...rest } = code;
+  const { password_hash, password_enc, ...rest } = code;
   return { ...rest, code_readable: !!password_enc };
 }
 
@@ -124,10 +124,8 @@ function codeInput(b: Body): service.CodeInput {
     name: "name" in b ? (str(b, "name") ?? null) : undefined,
     password: str(b, "password"),
     roleId: nullableId(b, "roleId"),
-    channelId: "channelId" in b ? nullableId(b, "channelId") : undefined,
-    managePermissions: bool(b, "managePermissions"),
+    announceChannelId: "announceChannelId" in b ? nullableId(b, "announceChannelId") : undefined,
     welcomeMessage: "welcomeMessage" in b ? (str(b, "welcomeMessage") ?? null) : undefined,
-    announceUnlocks: bool(b, "announceUnlocks"),
   };
 }
 
@@ -139,7 +137,8 @@ function panelInput(b: Body): service.PanelInput {
     title: str(b, "title") ?? "",
     description: str(b, "description"),
     color: num(b, "color"),
-    imageUrl: str(b, "imageUrl") ?? null,
+    image: "image" in b ? (str(b, "image") ?? null) : undefined,
+    botAvatar: "botAvatar" in b ? (str(b, "botAvatar") ?? null) : undefined,
     botName: "botName" in b ? (str(b, "botName") ?? null) : undefined,
   };
 }
@@ -271,7 +270,7 @@ api.get("/guilds/:gid", async (c) => {
       inviteUrl: service.inviteUrl(guildId),
     },
     channels: channels
-      .filter((ch) => ch.type === ChannelType.GuildCategory || service.PROTECTABLE_CHANNEL_TYPES.includes(ch.type))
+      .filter((ch) => ch.type === ChannelType.GuildCategory || service.PANEL_CHANNEL_TYPES.includes(ch.type))
       .map((ch) => {
         const cp = channelPermissions(g, roles, me, ch);
         return {
@@ -280,7 +279,6 @@ api.get("/guilds/:gid", async (c) => {
           type: ch.type,
           parentId: "parent_id" in ch ? (ch.parent_id ?? null) : null,
           position: "position" in ch ? ch.position : 0,
-          canLock: has(cp, P.ViewChannel) && has(cp, P.ManageRoles),
           canPost: has(cp, P.ViewChannel) && has(cp, P.SendMessages) && service.PANEL_CHANNEL_TYPES.includes(ch.type),
           canWebhook: has(cp, P.ManageWebhooks),
         };
@@ -295,32 +293,30 @@ api.get("/guilds/:gid", async (c) => {
   });
 });
 
-// Room for a 4 MB avatar in base64.
-api.patch("/guilds/:gid/settings", bodyLimit({ maxSize: 6 * 1024 * 1024, onError: (c) => c.json({ error: "Request too large." }, 413) }), async (c) => {
+// Room for a 4 MB image in base64.
+const imageBody = bodyLimit({ maxSize: 6 * 1024 * 1024, onError: (c) => c.json({ error: "Request too large." }, 413) });
+
+api.patch("/guilds/:gid/settings", imageBody, async (c) => {
   const guildId = c.req.param("gid");
   await guildAccess(c, guildId);
   const b = await json(c);
-  await store.upsertGuild(guildId);
-  if ("logChannelId" in b) {
-    const logChannelId = nullableId(b, "logChannelId");
-    if (logChannelId) await service.checkLogChannel(guildId, logChannelId);
-    await sql`update guilds set log_channel_id = ${logChannelId}, updated_at = now() where id = ${guildId}`;
-  }
-  if ("botName" in b) await service.setBotNickname(guildId, str(b, "botName") ?? null);
-  if ("botAvatar" in b) await service.setBotAvatar(guildId, str(b, "botAvatar") ?? null);
-  if ("language" in b) {
-    const language = b.language === "en" || b.language === "fr" ? b.language : null;
-    const before = await service.guildLang(guildId);
-    await sql`update guilds set language = ${language}, updated_at = now() where id = ${guildId}`;
-    // Panels carry default labels in the guild language.
-    if ((await service.guildLang(guildId)) !== before) {
-      for (const p of await store.guildPanels(guildId)) void service.publishPanel(p.id).catch((err) => logError("Republish failed", err));
-    }
-  }
+  await service.updateGuildSettings(guildId, {
+    logChannelId: "logChannelId" in b ? nullableId(b, "logChannelId") : undefined,
+    botName: "botName" in b ? (str(b, "botName") ?? null) : undefined,
+    botAvatar: "botAvatar" in b ? (str(b, "botAvatar") ?? null) : undefined,
+    language: "language" in b ? (b.language === "en" || b.language === "fr" ? b.language : null) : undefined,
+  });
   return c.json({ ok: true });
 });
 
-api.post("/guilds/:gid/panels", async (c) => {
+api.post("/guilds/:gid/roles", async (c) => {
+  const guildId = c.req.param("gid");
+  await guildAccess(c, guildId);
+  const role = await service.createRole(guildId, str(await json(c), "name") ?? "", actorOf(c));
+  return c.json({ role: { id: role.id, name: role.name, color: role.color, position: role.position, assignable: true } });
+});
+
+api.post("/guilds/:gid/panels", imageBody, async (c) => {
   const guildId = c.req.param("gid");
   await guildAccess(c, guildId);
   await store.upsertGuild(guildId);
@@ -332,7 +328,7 @@ function nullableUuid(v: unknown): string | null {
   return typeof v === "string" && store.isUuid(v) ? v : null;
 }
 
-api.patch("/panels/:id", async (c) => {
+api.patch("/panels/:id", imageBody, async (c) => {
   const panel = await panelAccess(c);
   const updated = await service.updatePanel(panel, panelInput(await json(c)));
   return c.json({ panel: publicPanel(updated) });

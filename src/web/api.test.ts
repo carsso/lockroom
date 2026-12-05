@@ -136,17 +136,34 @@ describe("panels, buttons and codes", { skip: !hasDb }, () => {
     assert.ok(!("password_enc" in seen.codes[0]));
   });
 
-  test("protecting a channel needs Manage Permissions on it", async () => {
+  test("a code's announcement channel is saved as is, without touching its permissions", async () => {
     const { g, panelId } = await seed();
     const role = fake.addRole(g, { name: "VIP", position: 1 });
-    const secret = fake.addChannel(g, { name: "secret" });
-    const s = await managerOf(g, { manageRoles: false, position: 5 });
-    const res = await call("POST", `/api/panels/${panelId}/buttons`, {
+    const room = fake.addChannel(g, { name: "arrivals" });
+    const s = await managerOf(g, { manageRoles: true, position: 5 });
+    const res = await json(await call("POST", `/api/panels/${panelId}/buttons`, {
       session: s,
-      body: { button: { label: "X" }, code: { password: "pw", roleId: role.id, channelId: secret.id, managePermissions: true } },
-    });
-    assert.equal(res.status, 400);
-    assert.equal(secret.permission_overwrites.length, 0);
+      body: { button: { label: "X" }, code: { password: "pw", roleId: role.id, announceChannelId: room.id } },
+    }));
+    assert.equal(res.status, 200);
+    const [code] = await sql<{ announce_channel_id: string }[]>`select announce_channel_id from codes where role_id = ${role.id}`;
+    assert.equal(code!.announce_channel_id, room.id);
+    assert.equal(room.permission_overwrites.length, 0);
+  });
+
+  test("quick role creation: a bare role, for those who may manage roles", async () => {
+    const { g } = await seed();
+    const s = await ownerOf(g);
+    const res = await json(await call("POST", `/api/guilds/${g.id}/roles`, { session: s, body: { name: "  Club  " } }));
+    assert.equal(res.status, 200);
+    assert.equal(res.body.role.name, "Club");
+    const made = g.roles.find((r) => r.id === res.body.role.id)!;
+    assert.equal(made.permissions, "0");
+    assert.equal((await call("POST", `/api/guilds/${g.id}/roles`, { session: s, body: { name: " " } })).status, 400);
+    const noRoles = await managerOf(g, { manageRoles: false });
+    assert.equal((await call("POST", `/api/guilds/${g.id}/roles`, { session: noRoles, body: { name: "X" } })).status, 400);
+    const stranger = await ownerOf(fake.addGuild());
+    assert.equal((await call("POST", `/api/guilds/${g.id}/roles`, { session: stranger, body: { name: "X" } })).status, 403);
   });
 
   test("deleting a code keeps the role Lockroom created, and members keep it", async () => {
@@ -221,14 +238,10 @@ describe("server data", { skip: !hasDb }, () => {
     assert.equal(low.body.codes[0].code, null);
   });
 
-  test("erase: admins only; removes panels, roles and channel permissions stay", async () => {
-    const { g, role, panelId, codeId } = await seed();
+  test("erase: admins only; removes panels, roles stay", async () => {
+    const { g, role, panelId } = await seed();
     const owner = await ownerOf(g);
-    const room = fake.addChannel(g, { name: "room" });
-    // Post the panel and protect the channel through the real code paths.
     await call("POST", `/api/panels/${panelId}/republish`, { session: owner, body: {} });
-    await call("PATCH", `/api/codes/${codeId}`, { session: owner, body: { channelId: room.id, managePermissions: true } });
-    assert.ok(room.permission_overwrites.some((o) => o.id === role.id), "channel protected");
     const member = fake.addMember(g, [role.id]);
     const [{ message_id } = { message_id: "" }] = await sql<{ message_id: string }[]>`select message_id from panels`;
     assert.ok(fake.messages.has(message_id));
@@ -237,7 +250,6 @@ describe("server data", { skip: !hasDb }, () => {
     assert.equal((await call("DELETE", `/api/guilds/${g.id}/data`, { session: owner })).status, 200);
 
     assert.ok(!fake.messages.has(message_id), "panel message deleted");
-    assert.ok(room.permission_overwrites.some((o) => o.id === role.id), "channel left as it was");
     assert.ok(g.roles.some((r) => r.id === role.id) && member.roles.includes(role.id), "role kept");
     for (const table of ["guilds", "panels", "buttons", "codes", "events"]) {
       assert.equal((await sql.unsafe(`select 1 from ${table}`)).length, 0, table);
@@ -406,3 +418,77 @@ describe("bot avatar per server", { skip: !hasDb }, () => {
     assert.match(res.body.error, /refused this image/);
   });
 });
+
+describe("panel images", { skip: !hasDb }, () => {
+  beforeEach(reset);
+  const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64, 7)]);
+  const dataUrl = (bytes: Buffer) => `data:image/png;base64,${bytes.toString("base64")}`;
+  const path = (url: string) => new URL(url).pathname;
+
+  test("an uploaded image gets a public URL for Discord; a new one changes it, removing it stops serving it", async () => {
+    const g = fake.addGuild();
+    const s = await ownerOf(g);
+    const created = await json(await call("POST", `/api/guilds/${g.id}/panels`, { session: s, body: { channelId: g.channels[0]!.id, title: "Doors", image: dataUrl(PNG) } }));
+    assert.equal(created.status, 200);
+    const url: string = created.body.panel.image_url;
+    assert.match(url, new RegExp(`^https://lockroom\\.test/images/panels/${created.body.panel.id}/[0-9a-f]{16}\\.png$`));
+    const served = await app.request(path(url));
+    assert.equal(served.status, 200);
+    assert.equal(served.headers.get("content-type"), "image/png");
+    assert.match(served.headers.get("cache-control") ?? "", /immutable/);
+    assert.deepEqual(Buffer.from(await served.arrayBuffer()), PNG);
+
+    const id = created.body.panel.id;
+    const base = { channelId: g.channels[0]!.id, title: "Doors" };
+    const kept = await json(await call("PATCH", `/api/panels/${id}`, { session: s, body: base }));
+    assert.equal(kept.body.panel.image_url, url, "no image field: the image stays");
+
+    const other = Buffer.concat([PNG, Buffer.from([1])]);
+    const replaced = await json(await call("PATCH", `/api/panels/${id}`, { session: s, body: { ...base, image: dataUrl(other) } }));
+    assert.notEqual(replaced.body.panel.image_url, url);
+    assert.equal((await app.request(path(url))).status, 404, "the old URL is gone");
+
+    const removed = await json(await call("PATCH", `/api/panels/${id}`, { session: s, body: { ...base, image: null } }));
+    assert.equal(removed.body.panel.image_url, null);
+    assert.equal((await app.request(path(replaced.body.panel.image_url))).status, 404);
+    assert.equal((await sql`select 1 from panel_images`).length, 0);
+  });
+
+  test("a panel's own bot avatar posts it through a webhook, even without a custom name; changing it reposts", async () => {
+    const { g, panelId } = await seed();
+    const s = await ownerOf(g);
+    const base = { channelId: g.channels[0]!.id, title: "Panel" };
+    await call("POST", `/api/panels/${panelId}/republish`, { session: s, body: { force: true } });
+    const first = await json(await call("PATCH", `/api/panels/${panelId}`, { session: s, body: { ...base, botAvatar: dataUrl(PNG) } }));
+    const avatarUrl: string = first.body.panel.bot_avatar_url;
+    assert.match(avatarUrl, /\/images\/panels\/.+\.png$/);
+    assert.equal((await app.request(path(avatarUrl))).status, 200);
+    const post = fake.callsTo("POST", /^\/webhooks\/\d+\/[^/]+$/).at(-1)!;
+    const body = post.body as { avatar_url: string; username: string };
+    assert.equal(body.avatar_url, avatarUrl);
+    assert.ok(body.username, "named after the bot");
+
+    const posts = () => fake.callsTo("POST", /^\/webhooks\/\d+\/[^/]+$/).length;
+    const before = posts();
+    await call("PATCH", `/api/panels/${panelId}`, { session: s, body: { ...base, title: "Renamed" } });
+    assert.equal(posts(), before, "same author: edited in place");
+    await call("PATCH", `/api/panels/${panelId}`, { session: s, body: { ...base, botAvatar: null } });
+    const [row] = await sql<{ bot_avatar_url: string | null; posted_as: string | null }[]>`select bot_avatar_url, posted_as from panels where id = ${panelId}`;
+    assert.equal(row!.bot_avatar_url, null);
+    assert.equal(row!.posted_as, null, "back to a message from the bot");
+    assert.equal((await app.request(path(avatarUrl))).status, 404);
+  });
+
+  test("refuses files that aren't images and URLs instead of files", async () => {
+    const g = fake.addGuild();
+    const s = await ownerOf(g);
+    const body = (image: string) => ({ channelId: g.channels[0]!.id, title: "Doors", image });
+    const bad = await json(await call("POST", `/api/guilds/${g.id}/panels`, { session: s, body: body(dataUrl(Buffer.from("<svg/>"))) }));
+    assert.equal(bad.status, 400);
+    assert.match(bad.body.error, /PNG, JPEG, GIF or WebP/);
+    assert.equal((await call("POST", `/api/guilds/${g.id}/panels`, { session: s, body: body("https://example.test/a.png") })).status, 400);
+    assert.equal((await sql`select 1 from panels`).length, 0, "no half-made panel left");
+    assert.equal((await app.request("/images/panels/not-a-uuid/0123456789abcdef.png")).status, 404);
+  });
+});
+

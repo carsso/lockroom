@@ -5,6 +5,7 @@ import { channelChoices, channelIcon, roleChoices, roleOf } from "../guild";
 import { discordText, t } from "../i18n";
 import { toast, toastError } from "../toast";
 import ConfirmButton from "./ConfirmButton.vue";
+import CreateRole from "./CreateRole.vue";
 import type { PreviewButton } from "./DiscordMessage.vue";
 import RoleChip from "./RoleChip.vue";
 import SearchSelect from "./SearchSelect.vue";
@@ -23,13 +24,11 @@ interface CodeDraft {
   readable: boolean;
   /** Above the viewer's permissions: shown read-only, never sent back. */
   locked: boolean;
-  roleMode: "new" | "existing";
   roleId: string;
   roleManaged: boolean;
-  channelId: string;
-  managePermissions: boolean;
   welcomeMessage: string;
-  announceUnlocks: boolean;
+  announce: boolean;
+  announceChannelId: string;
   removed: boolean;
 }
 
@@ -78,13 +77,11 @@ function newCode(): CodeDraft {
     original: null,
     readable: true,
     locked: false,
-    roleMode: "new",
     roleId: "",
     roleManaged: false,
-    channelId: "",
-    managePermissions: true,
     welcomeMessage: "",
-    announceUnlocks: false,
+    announce: false,
+    announceChannelId: "",
     removed: false,
   };
 }
@@ -98,13 +95,11 @@ function fromCode(c: Code & { code: string | null }): CodeDraft {
     original: c.code,
     readable: c.code !== null,
     locked: !!c.locked,
-    roleMode: "existing",
     roleId: c.role_id,
     roleManaged: c.role_managed,
-    channelId: c.channel_id ?? "",
-    managePermissions: c.manage_permissions,
     welcomeMessage: c.welcome_message ?? "",
-    announceUnlocks: c.announce_unlocks,
+    announce: !!c.announce_channel_id,
+    announceChannelId: c.announce_channel_id ?? "",
     removed: false,
   };
 }
@@ -168,8 +163,8 @@ const fid = (name: string, key?: number) => `${name}-${uid}${key === undefined ?
 const shown = reactive<Record<number, boolean>>({});
 
 function channelWarning(c: CodeDraft): string {
-  const ch = props.d.channels.find((x) => x.id === c.channelId);
-  return c.managePermissions && ch && !ch.canLock ? t.value.code.channelWarning : "";
+  const ch = c.announce ? props.d.channels.find((x) => x.id === c.announceChannelId) : undefined;
+  return ch && !ch.canPost ? t.value.code.channelWarning : "";
 }
 
 function removeCode(c: CodeDraft) {
@@ -200,17 +195,16 @@ function codeBody(c: CodeDraft) {
   return {
     name: c.name || null,
     password: !c.id || c.password !== (c.original ?? "") ? c.password : undefined,
-    roleId: c.roleMode === "existing" ? c.roleId || null : null,
-    channelId: c.channelId || null,
-    managePermissions: c.managePermissions,
+    roleId: c.roleId || null,
+    announceChannelId: c.announce ? c.announceChannelId || null : null,
     welcomeMessage: c.welcomeMessage || null,
-    announceUnlocks: c.announceUnlocks,
   };
 }
 
 async function save() {
   const live = visibleCodes.value;
-  if (live.some((c) => c.roleMode === "existing" && !c.roleId)) return toastError(new Error(t.value.code.pickRoleError));
+  if (live.some((c) => !c.locked && !c.roleId)) return toastError(new Error(t.value.code.pickRoleError));
+  if (live.some((c) => !c.locked && c.announce && !c.announceChannelId)) return toastError(new Error(t.value.code.pickAnnounceError));
   saving.value = true;
   try {
     if (isNew.value) {
@@ -338,40 +332,19 @@ const EVENT_ICONS: Record<Event["kind"], string> = { unlock: "✓", fail: "✕",
           <p v-else class="help">{{ t.code.encrypted }}</p>
         </div>
 
-        <div class="grid-2">
-          <div class="field">
-            <label :for="fid('cname', c.key)">{{ t.code.name }} <span class="faint">{{ t.common.optional }}</span></label>
-            <input :id="fid('cname', c.key)" v-model="c.name" class="input" maxlength="80" :placeholder="t.code.namePlaceholder" />
-            <p class="help">{{ t.code.nameHelp }}</p>
-          </div>
-          <div class="field">
-            <label :for="fid('channel', c.key)">{{ t.code.channel }}</label>
-            <div class="with-refresh">
-              <SearchSelect :id="fid('channel', c.key)" v-model="c.channelId" :groups="channelOptions" :none="t.code.noChannel" />
-              <ListRefresh :d="d" />
-            </div>
-          </div>
+        <div class="field">
+          <label :for="fid('cname', c.key)">{{ t.code.name }} <span class="faint">{{ t.common.optional }}</span></label>
+          <input :id="fid('cname', c.key)" v-model="c.name" class="input" maxlength="80" :placeholder="t.code.namePlaceholder" />
+          <p class="help">{{ t.code.nameHelp }}</p>
         </div>
-        <label v-if="c.channelId" class="toggle">
-          <input v-model="c.managePermissions" type="checkbox" /><span />
-          <span>
-            <span class="label">{{ t.code.managePermissions }}</span>
-            <span class="help">{{ t.code.managePermissionsHelp }}</span>
-          </span>
-        </label>
-        <p v-if="channelWarning(c)" class="notice notice-danger small">{{ channelWarning(c) }}</p>
 
         <div class="field">
           <span class="label">{{ t.code.role }}</span>
-          <div class="seg">
-            <button type="button" :class="{ on: c.roleMode === 'new' }" :disabled="!!c.id" @click="c.roleMode = 'new'">{{ t.code.roleNew }}</button>
-            <button type="button" :class="{ on: c.roleMode === 'existing' }" @click="c.roleMode = 'existing'">{{ t.code.roleExisting }}</button>
-          </div>
-          <div v-if="c.roleMode === 'existing'" class="with-refresh">
+          <div class="with-refresh">
             <SearchSelect v-model="c.roleId" :groups="roleChoices(d.roles, c.roleId)" :placeholder="t.code.pickRole" :aria-label="t.code.role" />
             <ListRefresh :d="d" />
+            <CreateRole :d="d" :suggest="c.name || form.label" @created="(r) => (c.roleId = r.id)" />
           </div>
-          <p v-else class="help">{{ t.code.roleNewHelp(c.name || form.label || t.code.roleNameFallback) }}</p>
           <p v-if="c.id && c.roleManaged" class="help">{{ t.code.current }} <RoleChip :role="roleOf(d, c.roleId)" /> {{ t.code.createdByLockroom }}</p>
         </div>
 
@@ -384,12 +357,20 @@ const EVENT_ICONS: Record<Event["kind"], string> = { unlock: "✓", fail: "✕",
               <p class="help">{{ t.code.extraHelp(dt.roleAssigned("@…")) }}</p>
             </div>
             <label class="toggle">
-              <input v-model="c.announceUnlocks" type="checkbox" :disabled="!c.channelId" /><span />
+              <input v-model="c.announce" type="checkbox" /><span />
               <span>
                 <span class="label">{{ t.code.announce }}</span>
                 <span class="help">{{ t.code.announceHelp(dt.joined) }}</span>
               </span>
             </label>
+            <div v-if="c.announce" class="field">
+              <label :for="fid('announce', c.key)">{{ t.code.announceChannel }}</label>
+              <div class="with-refresh">
+                <SearchSelect :id="fid('announce', c.key)" v-model="c.announceChannelId" :groups="channelOptions" :placeholder="t.code.pickChannel" />
+                <ListRefresh :d="d" />
+              </div>
+              <p v-if="channelWarning(c)" class="notice notice-danger small">{{ channelWarning(c) }}</p>
+            </div>
           </div>
         </details>
 
@@ -546,35 +527,6 @@ legend {
 .unit span {
   color: var(--muted);
   font-size: 0.88rem;
-}
-.seg {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 11px;
-  background: var(--surface);
-  justify-self: start;
-}
-.seg button {
-  padding: 7px 13px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-weight: 600;
-  font-size: 0.9rem;
-  cursor: pointer;
-}
-.seg button.on {
-  background: var(--surface-3);
-  color: var(--text);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
-}
-.seg button:disabled:not(.on) {
-  opacity: 0.4;
-  cursor: not-allowed;
 }
 .toggle .label,
 .toggle .help {

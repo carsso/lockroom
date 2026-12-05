@@ -88,7 +88,7 @@ describe("Guild", () => {
     const { w } = await render(detail({ panels: [], buttons: [] }));
     const empty = w.find("section.empty");
     expect(empty.text()).toContain("No panel yet");
-    expect(empty.text()).toContain("/lockroom protect");
+    expect(empty.text()).not.toContain("protect");
     expect(empty.find("a").attributes("href")).toBe("/guilds/100/panels/new");
     expect(w.findComponent(StatsCard).exists()).toBe(false);
   });

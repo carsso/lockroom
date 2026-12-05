@@ -1,6 +1,6 @@
 import { mount } from "@vue/test-utils";
 import { describe, expect, it, vi } from "vitest";
-import { bodyOf, button, calls, channel, code, deferred, guildDetail, json, mockFetch, panel, role, settle, testRouter } from "../../test/helpers";
+import { bodiesOf, bodyOf, button, calls, channel, code, deferred, guildDetail, json, mockFetch, panel, role, settle, testRouter } from "../../test/helpers";
 import type { Button, GuildDetail } from "../api";
 import App from "../App.vue";
 import ButtonForm from "../components/ButtonForm.vue";
@@ -65,6 +65,9 @@ async function pickChannel(w: W, label: string) {
   await w.findAll(".ss-opt").find((o) => o.find(".ss-text").text() === label)!.trigger("click");
 }
 
+const img = (w: W) => w.find('[aria-labelledby="p-img-label"]');
+const avatar = (w: W) => w.find('[aria-labelledby="p-avatar-label"]');
+
 describe("PanelEditor", () => {
   describe("new panel", () => {
     it("starts empty on the first channel Lockroom can post in", async () => {
@@ -93,7 +96,6 @@ describe("PanelEditor", () => {
         title: "Hello",
         description: "Some text",
         color: 0xf5a524,
-        imageUrl: null,
         botName: null,
       });
       expect(toasts.map((t) => t.text)).toEqual(["Panel created. Now add its first button."]);
@@ -163,11 +165,61 @@ describe("PanelEditor", () => {
       expect(w.findAll("section.danger button").find((b) => b.text().includes("Post again"))!.attributes("disabled")).toBeDefined();
     });
 
+    it("uploads an image instead of asking for a URL, and can remove it", async () => {
+      const saved = panel({ id: "p1", channel_id: "c1", image_url: "https://lockroom.test/images/panels/p1/abc.png" });
+      const { w, fn } = await render(undefined, { "PATCH /api/panels/p1": { panel: saved } });
+      expect(w.find('input[type="url"]').exists()).toBe(false);
+      const file = img(w).find<HTMLInputElement>('input[type="file"]');
+      Object.defineProperty(file.element, "files", { value: [new File([new Uint8Array(16)], "a.png", { type: "image/png" })], configurable: true });
+      await file.trigger("change");
+      await vi.waitFor(() => expect(img(w).find(".image-thumb").attributes("src")).toMatch(/^data:image\/png;base64,/));
+      expect(w.find(".dirty").exists()).toBe(true);
+      await w.find("form.block").trigger("submit");
+      await settle();
+      expect((bodyOf(fn, "PATCH", "/api/panels/p1") as { image: string }).image).toMatch(/^data:image\/png;base64,/);
+      expect(img(w).find(".image-thumb").attributes("src")).toBe(saved.image_url);
+      expect(w.find(".dirty").exists()).toBe(false);
+      await img(w).findAll("button").find((b) => b.text() === "Remove")!.trigger("click");
+      expect(img(w).find(".image-thumb").exists()).toBe(false);
+      await w.find("form.block").trigger("submit");
+      await settle();
+      expect((bodiesOf(fn, "PATCH", "/api/panels/p1").at(-1) as { image: unknown }).image).toBeNull();
+    });
+
+    it("refuses other file types and files over 4 MB", async () => {
+      const { w, fn } = await render();
+      const file = img(w).find<HTMLInputElement>('input[type="file"]');
+      for (const f of [new File(["<svg/>"], "a.svg", { type: "image/svg+xml" }), new File([new Uint8Array(4 * 1024 * 1024 + 1)], "big.png", { type: "image/png" })]) {
+        Object.defineProperty(file.element, "files", { value: [f], configurable: true });
+        await file.trigger("change");
+      }
+      expect(toasts.map((t) => t.text)).toEqual(["Choose a PNG, JPEG, GIF or WebP image.", "This image is too large (4 MB max)."]);
+      expect(img(w).find(".image-thumb").exists()).toBe(false);
+      expect(calls(fn).filter(([m]) => m !== "GET")).toEqual([]);
+    });
+
+    it("overrides the bot avatar on this panel, shown in the preview, and says it reposts", async () => {
+      const saved = panel({ id: "p1", channel_id: "c1", bot_avatar_url: "https://lockroom.test/images/panels/p1/def.png" });
+      const { w, fn } = await render(undefined, { "PATCH /api/panels/p1": { panel: saved } });
+      expect(avatar(w).find(".image-thumb").classes()).toContain("placeholder");
+      expect(avatar(w).find(".image-thumb").attributes("src")).toBe("https://cdn.example.test/bot.png");
+      const file = avatar(w).find<HTMLInputElement>('input[type="file"]');
+      Object.defineProperty(file.element, "files", { value: [new File([new Uint8Array(16)], "a.png", { type: "image/png" })], configurable: true });
+      await file.trigger("change");
+      await vi.waitFor(() => expect(preview(w).props("avatarUrl")).toMatch(/^data:image\/png;base64,/));
+      expect(w.text()).toContain("Changing the name or the avatar posts the panel again");
+      await w.find("form.block").trigger("submit");
+      await settle();
+      const body = bodyOf(fn, "PATCH", "/api/panels/p1") as { botAvatar: string; image?: unknown };
+      expect(body.botAvatar).toMatch(/^data:image\/png;base64,/);
+      expect(body).not.toHaveProperty("image");
+      expect(preview(w).props("avatarUrl")).toBe(saved.bot_avatar_url);
+    });
+
     it("saves changes with PATCH and tracks unsaved changes", async () => {
       const { w, fn } = await render(undefined, { "PATCH /api/panels/p1": { panel: panel({ id: "p1", title: "Renamed", channel_id: "c1" }) } });
       await w.find("#p-title").setValue("Renamed");
       await w.findAll(".swatch")[1]!.trigger("click");
-      await w.find("#p-img").setValue("https://img.example.test/banner.png");
       expect(w.find(".dirty").text()).toBe("Unsaved changes");
       expect(w.find("h1").text()).toBe("Renamed");
       await w.find("form.block").trigger("submit");
@@ -177,7 +229,6 @@ describe("PanelEditor", () => {
         title: "Renamed",
         description: "Type it.",
         color: 0xed4245,
-        imageUrl: "https://img.example.test/banner.png",
         botName: null,
       });
       expect(toasts.map((t) => t.text)).toEqual(["Panel saved."]);
@@ -365,7 +416,7 @@ describe("PanelEditor", () => {
       const { w } = await render();
       await rows(w)[0]!.find(".row-main").trigger("click");
       await settle();
-      await w.findAll(".button-form button").find((b) => b.text() === "Cancel")!.trigger("click");
+      await w.findAll(".button-form button").filter((b) => b.text() === "Cancel").at(-1)!.trigger("click");
       expect(w.findComponent(ButtonForm).exists()).toBe(false);
       expect(confirm).not.toHaveBeenCalled();
     });

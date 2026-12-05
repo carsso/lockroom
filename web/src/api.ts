@@ -24,7 +24,6 @@ export interface Channel {
   type: number;
   parentId: string | null;
   position: number;
-  canLock: boolean;
   canPost: boolean;
   canWebhook: boolean;
 }
@@ -47,6 +46,7 @@ export interface Panel {
   color: number;
   image_url: string | null;
   bot_name: string | null;
+  bot_avatar_url: string | null;
   posted_as: string | null;
 }
 
@@ -56,10 +56,8 @@ export interface Code {
   name: string | null;
   role_id: string;
   role_managed: boolean;
-  channel_id: string | null;
-  manage_permissions: boolean;
+  announce_channel_id: string | null;
   welcome_message: string | null;
-  announce_unlocks: boolean;
   code_readable: boolean;
   /** The viewer can't manage this code (role or channel above their permissions). */
   locked?: boolean;

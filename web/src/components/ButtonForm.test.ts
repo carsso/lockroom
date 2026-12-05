@@ -13,7 +13,7 @@ const CODE_RE = /^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$/;
 
 const d = guildDetail({
   guild: { id: "100", name: "Test server", icon: null, lang: "en" },
-  channels: [channel({ id: "c1", name: "general" }), channel({ id: "c2", name: "secret", canLock: false }), channel({ id: "cat", name: "Staff", type: 4 })],
+  channels: [channel({ id: "c1", name: "general" }), channel({ id: "c2", name: "secret", canPost: false }), channel({ id: "cat", name: "Staff", type: 4 })],
   roles: [role({ id: "r1", name: "Member", color: 0xff0000 }), role({ id: "r2", name: "Admin", assignable: false }), role({ id: "r3", name: "Owner" })],
 });
 
@@ -60,13 +60,13 @@ describe("ButtonForm", () => {
   afterEach(() => vi.useRealTimers());
 
   describe("new button", () => {
-    it("starts with one generated code, a new role and the defaults", async () => {
+    it("starts with one generated code, no role yet and the defaults", async () => {
       const { w, fn } = await mountNew();
       expect(fn).not.toHaveBeenCalled();
       expect(cards(w)).toHaveLength(1);
       expect((codeInput(w).element as HTMLInputElement).value).toMatch(CODE_RE);
-      expect(cards(w)[0]!.find(".seg .on").text()).toBe("Create a role");
-      expect(cards(w)[0]!.text()).toContain("Lockroom creates the role “button label”.");
+      expect(cards(w)[0]!.findAll(".ss-trigger")[0]!.text()).toContain("Choose a role…");
+      expect(cards(w)[0]!.findAll(".ss-trigger")).toHaveLength(1);
       expect(submit(w).text()).toBe("Add the button");
       expect(submit(w).attributes("disabled")).toBeUndefined();
       expect(w.find(".danger").exists()).toBe(false);
@@ -80,22 +80,43 @@ describe("ButtonForm", () => {
       expect(w.emitted("preview")!.at(-1)![0]).toMatchObject({ label: "Team", style: 4 });
     });
 
-    it("names the new role after the code name, then the label", async () => {
+    it("suggests the code name, then the label, for a new role", async () => {
       const { w } = await mountNew();
+      const nameField = () => cards(w)[0]!.find("dialog input").element as HTMLInputElement;
       await w.find('input[maxlength="80"][required]').setValue("Team");
-      expect(cards(w)[0]!.text()).toContain("creates the role “Team”");
+      await btnText(w, "New role").trigger("click");
+      expect(nameField().value).toBe("Team");
       await cards(w)[0]!.find('input[maxlength="80"]:not([required])').setValue("Group A");
-      expect(cards(w)[0]!.text()).toContain("creates the role “Group A”");
+      await btnText(w, "New role").trigger("click");
+      expect(nameField().value).toBe("Group A");
+    });
+
+    it("creates a role from the popup and picks it for the code", async () => {
+      const roles = [...d.roles];
+      const { w, fn } = await mountNew({
+        "POST /api/guilds/100/roles": { role: { id: "r9", name: "Club", color: 0, position: 1, assignable: true } },
+        "POST /api/panels/p1/buttons": { button: { id: "b9" } },
+      });
+      await w.find('input[maxlength="80"][required]').setValue("Club");
+      await btnText(w, "New role").trigger("click");
+      await btnText(w, "Create").trigger("click");
+      await settle();
+      expect(bodyOf(fn, "POST", "/api/guilds/100/roles")).toEqual({ name: "Club" });
+      expect(cards(w)[0]!.findAll(".ss-trigger")[0]!.text()).toContain("Club");
+      expect(toasts.map((t) => t.text)).toContain("Role “Club” created.");
+      await save(w);
+      expect((bodyOf(fn, "POST", "/api/panels/p1/buttons") as { code: object }).code).toMatchObject({ roleId: "r9" });
+      d.roles = roles;
     });
 
     it("creates the button with its first code, then the other codes", async () => {
       const { w, fn } = await mountNew({ "POST /api/panels/p1/buttons": { button: { id: "b9" } }, "POST /api/buttons/b9/codes": {} });
       await w.find('input[maxlength="80"][required]').setValue("Team");
       await codeInput(w).setValue("FIRST-CODE");
+      await pick(w, 0, "Owner");
       await btnText(w, "＋ Add a code").trigger("click");
       await codeInput(w, 1).setValue("SECOND-CODE");
-      await cards(w)[1]!.findAll(".seg button")[1]!.trigger("click");
-      await pick(w, 1, "Member", 1);
+      await pick(w, 0, "Member", 1);
       await save(w);
       expect(calls(fn)).toEqual([
         ["POST", "/api/panels/p1/buttons"],
@@ -103,17 +124,16 @@ describe("ButtonForm", () => {
       ]);
       expect(bodyOf(fn, "POST", "/api/panels/p1/buttons")).toEqual({
         button: { label: "Team", emoji: null, style: 1, description: "", enabled: true, caseSensitive: false, maxAttempts: 5, cooldownSeconds: 300 },
-        code: { name: null, password: "FIRST-CODE", roleId: null, channelId: null, managePermissions: true, welcomeMessage: null, announceUnlocks: false },
+        code: { name: null, password: "FIRST-CODE", roleId: "r3", announceChannelId: null, welcomeMessage: null },
       });
       expect(bodyOf(fn, "POST", "/api/buttons/b9/codes")).toMatchObject({ password: "SECOND-CODE", roleId: "r1" });
       expect(toasts.map((t) => t.text)).toEqual(["Button added. The panel is updated on Discord."]);
       expect(w.emitted("saved")).toHaveLength(1);
     });
 
-    it("refuses to save a code set to an existing role without one", async () => {
+    it("refuses to save a code without a role", async () => {
       const { w, fn } = await mountNew();
       await w.find('input[maxlength="80"][required]').setValue("Team");
-      await cards(w)[0]!.findAll(".seg button")[1]!.trigger("click");
       await save(w);
       expect(fn).not.toHaveBeenCalled();
       expect(toasts[0]).toMatchObject({ kind: "error", text: "Choose a role for each code." });
@@ -121,44 +141,53 @@ describe("ButtonForm", () => {
 
     it("greys out roles above Lockroom", async () => {
       const { w } = await mountNew();
-      await cards(w)[0]!.findAll(".seg button")[1]!.trigger("click");
-      await cards(w)[0]!.findAll(".ss-trigger")[1]!.trigger("click");
+      await cards(w)[0]!.findAll(".ss-trigger")[0]!.trigger("click");
       const admin = w.findAll(".ss-opt").find((o) => o.find(".ss-text").text() === "Admin")!;
       expect(admin.attributes("aria-disabled")).toBe("true");
       expect(admin.find(".ss-hint").text()).toBe("above Lockroom");
     });
 
-    it("sends the channel, permissions, welcome message and announce options", async () => {
+    it("sends the welcome message and the announcement channel", async () => {
       const { w, fn } = await mountNew({ "POST /api/panels/p1/buttons": { button: { id: "b9" } } });
       await w.find('input[maxlength="80"][required]').setValue("Team");
       const card = () => cards(w)[0]!;
-      expect(card().text()).not.toContain("Lockroom manages channel permissions");
-      expect(card().find('details.after input[type="checkbox"]').attributes("disabled")).toBeDefined();
-      await pick(w, 0, "general");
-      expect(card().text()).toContain("Lockroom manages channel permissions");
-      await card().find(".toggle input").setValue(false);
+      await pick(w, 0, "Member");
       await card().find("details.after textarea").setValue("Read the rules.");
+      expect(card().findAll(".ss-trigger")).toHaveLength(1);
       await card().find('details.after input[type="checkbox"]').setValue(true);
+      expect(card().text()).toContain("Announcement channel");
+      await pick(w, 1, "general");
       await save(w);
       expect((bodyOf(fn, "POST", "/api/panels/p1/buttons") as { code: object }).code).toMatchObject({
-        channelId: "c1",
-        managePermissions: false,
+        roleId: "r1",
         welcomeMessage: "Read the rules.",
-        announceUnlocks: true,
+        announceChannelId: "c1",
       });
     });
 
-    it("lists channels by category without categories themselves, plus None", async () => {
-      const { w } = await mountNew();
-      await cards(w)[0]!.findAll(".ss-trigger")[0]!.trigger("click");
-      expect(w.findAll(".ss-opt .ss-text").map((o) => o.text())).toEqual(["None (role only)", "general", "secret"]);
+    it("asks for the announcement channel once announcements are on", async () => {
+      const { w, fn } = await mountNew();
+      await w.find('input[maxlength="80"][required]').setValue("Team");
+      await pick(w, 0, "Member");
+      await cards(w)[0]!.find('details.after input[type="checkbox"]').setValue(true);
+      await save(w);
+      expect(fn).not.toHaveBeenCalled();
+      expect(toasts.at(-1)).toMatchObject({ kind: "error", text: "Choose the announcement channel, or turn announcements off." });
     });
 
-    it("warns when Lockroom can't edit the chosen channel's permissions", async () => {
+    it("lists announcement channels by category, without categories themselves", async () => {
       const { w } = await mountNew();
-      await pick(w, 0, "secret");
-      expect(cards(w)[0]!.find(".notice-danger").text()).toContain("can't edit this channel's permissions");
-      await cards(w)[0]!.find(".toggle input").setValue(false);
+      await cards(w)[0]!.find('details.after input[type="checkbox"]').setValue(true);
+      await cards(w)[0]!.findAll(".ss-trigger")[1]!.trigger("click");
+      expect(w.findAll(".ss-opt .ss-text").map((o) => o.text())).toEqual(["general", "secret"]);
+    });
+
+    it("warns when Lockroom can't post in the announcement channel", async () => {
+      const { w } = await mountNew();
+      await cards(w)[0]!.find('details.after input[type="checkbox"]').setValue(true);
+      await pick(w, 1, "secret");
+      expect(cards(w)[0]!.find(".notice-danger").text()).toContain("can't post in this channel");
+      await pick(w, 1, "general");
       expect(cards(w)[0]!.find(".notice-danger").exists()).toBe(false);
     });
 
@@ -172,6 +201,7 @@ describe("ButtonForm", () => {
       await toggles[1]!.setValue(true);
       await w.find('input[max="50"]').setValue(3);
       await w.find('input[max="1440"]').setValue(15);
+      await pick(w, 0, "Member");
       await save(w);
       expect((bodyOf(fn, "POST", "/api/panels/p1/buttons") as { button: object }).button).toEqual({
         label: "Team",
@@ -199,6 +229,7 @@ describe("ButtonForm", () => {
       const reply = deferred<Response>();
       const { w } = await mountNew({ "POST /api/panels/p1/buttons": () => reply.promise });
       await w.find('input[maxlength="80"][required]').setValue("Team");
+      await pick(w, 0, "Member");
       await w.find("form").trigger("submit");
       expect(submit(w).text()).toBe("Saving…");
       expect(submit(w).attributes("disabled")).toBeDefined();
@@ -211,7 +242,8 @@ describe("ButtonForm", () => {
 
     it("emits cancel", async () => {
       const { w } = await mountNew();
-      await btnText(w, "Cancel").trigger("click");
+      // The last one: the role popup has its own Cancel.
+      await w.findAll("button").filter((b) => b.text() === "Cancel").at(-1)!.trigger("click");
       expect(w.emitted("cancel")).toHaveLength(1);
     });
   });
@@ -259,10 +291,9 @@ describe("ButtonForm", () => {
       expect(cards(w)[0]!.findAll("button").some((b) => b.text() === "Copy")).toBe(false);
     });
 
-    it("has refresh buttons next to the channel and role selects", async () => {
+    it("has refresh buttons next to the role and announcement channel selects", async () => {
       const { w } = await mountNew();
-      expect(cards(w)[0]!.findAllComponents(ListRefresh)).toHaveLength(1);
-      await cards(w)[0]!.findAll(".seg button")[1]!.trigger("click");
+      await cards(w)[0]!.find('details.after input[type="checkbox"]').setValue(true);
       const refreshes = cards(w)[0]!.findAll(".with-refresh");
       expect(refreshes).toHaveLength(2);
       expect(refreshes.every((r) => r.findComponent(ListRefresh).exists())).toBe(true);
@@ -282,10 +313,14 @@ describe("ButtonForm", () => {
       expect((w.find('input[max="50"]').element as HTMLInputElement).value).toBe("3");
       expect((w.find('input[max="1440"]').element as HTMLInputElement).value).toBe("10");
       expect((codeInput(w).element as HTMLInputElement).value).toBe("OPEN-SESA-ME42");
-      expect(cards(w)[0]!.find(".seg .on").text()).toBe("Existing role");
-      expect(cards(w)[0]!.find(".seg button").attributes("disabled")).toBeDefined();
-      expect(cards(w)[0]!.find(".ss-trigger").text()).toContain("None (role only)");
+      expect(cards(w)[0]!.findAll(".ss-trigger")[0]!.text()).toContain("Member");
       expect(w.emitted("preview")!.at(-1)![0]).toMatchObject({ label: "Team", style: 3, caseSensitive: true });
+    });
+
+    it("shows an existing announcement channel with announcements on", async () => {
+      const { w } = await mountExisting(buttonData([loaded({ announce_channel_id: "c1" })]));
+      expect((cards(w)[0]!.find('details.after input[type="checkbox"]').element as HTMLInputElement).checked).toBe(true);
+      expect(cards(w)[0]!.findAll(".ss-trigger")[1]!.text()).toContain("general");
     });
 
     it("keeps save disabled until something changes", async () => {
@@ -329,6 +364,7 @@ describe("ButtonForm", () => {
       expect(cards(w)).toHaveLength(1);
       await btnText(w, "＋ Add a code").trigger("click");
       await codeInput(w, 1).setValue("FRESH");
+      await pick(w, 0, "Member", 1);
       await save(w);
       expect(calls(fn).slice(1)).toEqual([
         ["PATCH", "/api/buttons/b1"],
@@ -337,7 +373,7 @@ describe("ButtonForm", () => {
         ["DELETE", "/api/codes/k2"],
       ]);
       expect(bodiesOf(fn, "POST", "/api/buttons/b1/codes")).toEqual([
-        { name: null, password: "FRESH", roleId: null, channelId: null, managePermissions: true, welcomeMessage: null, announceUnlocks: false },
+        { name: null, password: "FRESH", roleId: "r1", announceChannelId: null, welcomeMessage: null },
       ]);
     });
 

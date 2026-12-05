@@ -2,7 +2,6 @@ import {
   ChannelType,
   ComponentType,
   MessageFlags,
-  OverwriteType,
   Routes,
   type APIChannel,
   type APIGuildMember,
@@ -10,25 +9,18 @@ import {
   type APIRole,
   type APIWebhook,
 } from "discord-api-types/v10";
+import { createHash } from "node:crypto";
 import { config } from "../config.js";
 import { sql } from "../db.js";
 import { COLORS, renderPanel } from "../discord/components.js";
 import { channelPermissions, has, highestRolePosition, memberPermissions, P } from "../discord/permissions.js";
-import { apiErrorCode, botMember, botUserId, guild, guildChannels, guildRoles, invalidate, memberAvatarUrl, rest } from "../discord/rest.js";
+import { apiErrorCode, botMember, guild, guildChannels, guildRoles, invalidate, memberAvatarUrl, rest } from "../discord/rest.js";
 import { langOf, tr, tx, type Lang, type Text } from "../i18n.js";
 import { checkLegacyHash, codesMatch, decryptCode, encryptCode } from "./password.js";
 import * as store from "./store.js";
 import { DEFAULT_COLOR, MAX_BUTTONS_PER_PANEL, MAX_CODES_PER_BUTTON, UserError, type Button, type Code, type Panel } from "./types.js";
 import { logError } from "../log.js";
 
-export const PROTECTABLE_CHANNEL_TYPES = [
-  ChannelType.GuildText,
-  ChannelType.GuildVoice,
-  ChannelType.GuildAnnouncement,
-  ChannelType.GuildStageVoice,
-  ChannelType.GuildForum,
-  ChannelType.GuildMedia,
-];
 export const PANEL_CHANNEL_TYPES = [ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.GuildVoice];
 
 export interface PanelInput {
@@ -36,9 +28,14 @@ export interface PanelInput {
   title: string;
   description?: string;
   color?: number;
+  /** Uploaded image as a data: URL; null removes the image, undefined keeps it. */
+  image?: string | null;
+  /** External https image (importer only). */
   imageUrl?: string | null;
   /** Name the panel is posted under; null for the bot's own name, undefined keeps it. */
   botName?: string | null;
+  /** Avatar the panel is posted under, as a data: URL; null for the bot's own, undefined keeps it. */
+  botAvatar?: string | null;
 }
 
 /** Fields left undefined keep their current value on update. */
@@ -59,10 +56,9 @@ export interface CodeInput {
   password?: string;
   /** null on create: Lockroom creates a role named after the code or the button. */
   roleId?: string | null;
-  channelId?: string | null;
-  managePermissions?: boolean;
+  /** Where arrivals are announced; null for no announcement. */
+  announceChannelId?: string | null;
   welcomeMessage?: string | null;
-  announceUnlocks?: boolean;
 }
 
 /** Who is configuring. Bot owners (OWNER_IDS) bypass the role hierarchy check. */
@@ -162,14 +158,6 @@ async function authority(guildId: string, actor: Actor): Promise<Authority> {
 
 const mayGrant = (a: Authority, role: APIRole) => a.all || (has(a.perms, P.ManageRoles) && a.top > role.position);
 
-async function mayEditChannel(guildId: string, a: Authority, channel: APIChannel): Promise<boolean> {
-  if (a.all) return true;
-  if (!a.member) return false;
-  const { g, roles } = await botContext(guildId);
-  const perms = channelPermissions(g, roles, a.member, channel);
-  return has(perms, P.ViewChannel) && has(perms, P.ManageRoles);
-}
-
 /** Stops someone with only Manage Guild from handing out roles above their own. */
 async function checkActorCanGrant(guildId: string, role: APIRole, actor: Actor): Promise<void> {
   const a = await authority(guildId, actor);
@@ -179,34 +167,20 @@ async function checkActorCanGrant(guildId: string, role: APIRole, actor: Actor):
   }
 }
 
-/** Changing a channel's permissions through Lockroom needs the right to change them in Discord. */
-async function checkActorChannel(guildId: string, channel: APIChannel, actor: Actor): Promise<void> {
-  if (!(await mayEditChannel(guildId, await authority(guildId, actor), channel))) {
-    throw new UserError(
-      tx(
-        `To protect <#${channel.id}>, you need View Channel and Manage Permissions on it.`,
-        `Pour protéger <#${channel.id}>, il te faut « Voir le salon » et « Gérer les permissions » dessus.`,
-      ),
-    );
-  }
-}
-
 /** Owner, Administrator or bot owner: the only ones who may erase a server's data. */
 export const isGuildAdmin = async (guildId: string, actor: Actor) => (await authority(guildId, actor)).all;
 
 /**
- * Whether the actor may see, change or delete existing codes: the same rules as when
- * picking the role and the channel. A role Lockroom created without permissions is free.
+ * Whether the actor may see, change or delete existing codes: the same rule as when
+ * picking the role. A role Lockroom created without permissions is free.
  */
 export async function codeAccess(guildId: string, actor: Actor): Promise<(code: Code) => Promise<boolean>> {
   const a = await authority(guildId, actor);
   if (a.all) return async () => true;
-  const [roles, channels] = await Promise.all([guildRoles(guildId), guildChannels(guildId)]);
+  const roles = await guildRoles(guildId);
   return async (code) => {
     const role = roles.find((r) => r.id === code.role_id);
-    if (role && !(code.role_managed && role.permissions === "0") && !mayGrant(a, role)) return false;
-    const channel = code.manage_permissions && code.channel_id ? channels.find((c) => c.id === code.channel_id) : undefined;
-    return !channel || (await mayEditChannel(guildId, a, channel));
+    return !role || (code.role_managed && role.permissions === "0") || mayGrant(a, role);
   };
 }
 
@@ -239,15 +213,22 @@ async function checkRole(guildId: string, roleId: string, actor: Actor): Promise
   return role;
 }
 
-async function checkProtectedChannel(guildId: string, channelId: string): Promise<APIChannel> {
-  const channel = await channelInGuild(guildId, channelId);
-  if (!PROTECTABLE_CHANNEL_TYPES.includes(channel.type)) throw new UserError(tx("This type of channel can't be protected.", "Ce type de salon ne peut pas être protégé."));
-  const { g, roles, me } = await botContext(guildId);
-  const perms = channelPermissions(g, roles, me, channel);
-  if (!has(perms, P.ViewChannel) || !has(perms, P.ManageRoles)) {
-    throw new UserError(tx(`I need View Channel and Manage Permissions on <#${channelId}>.`, `Il me faut « Voir le salon » et « Gérer les permissions » sur <#${channelId}>.`));
+/** A bare role at the bottom of the list, to hand out with a code. Same rights as handing a role out. */
+export async function createRole(guildId: string, name: string, actor: Actor): Promise<APIRole> {
+  const clean = name.trim().slice(0, 100);
+  if (!clean) throw new UserError(tx("The role needs a name.", "Le rôle doit avoir un nom."));
+  const { perms } = await botContext(guildId);
+  if (!has(perms, P.ManageRoles)) throw missingPermission(guildId, tx("Manage Roles", "Gérer les rôles"));
+  const a = await authority(guildId, actor);
+  if (!a.all && !has(a.perms, P.ManageRoles)) {
+    throw new UserError(tx("Creating a role takes the Manage Roles permission.", "Créer un rôle demande la permission « Gérer les rôles »."));
   }
-  return channel;
+  const role = (await rest.post(Routes.guildRoles(guildId), {
+    body: { name: clean, permissions: "0", mentionable: false },
+    reason: "Lockroom: role created from the dashboard",
+  })) as APIRole;
+  invalidate(`guild:${guildId}:roles`);
+  return role;
 }
 
 /** The log channel must be a text channel of the guild where the bot can write. */
@@ -263,62 +244,6 @@ async function checkPanelChannel(guildId: string, channelId: string): Promise<vo
   }
 }
 
-// ---------- Channel overwrites ----------
-
-async function applyPermissions(code: Code): Promise<void> {
-  if (!code.manage_permissions || !code.channel_id) return;
-  const channel = (await rest.get(Routes.channel(code.channel_id))) as APIChannel;
-  const overwrites = "permission_overwrites" in channel ? (channel.permission_overwrites ?? []) : [];
-  const everyone = overwrites.find((o) => o.id === code.guild_id);
-  const role = overwrites.find((o) => o.id === code.role_id);
-  const view = P.ViewChannel;
-
-  if (code.everyone_overwrite === null) {
-    const saved = everyone ? { allow: everyone.allow, deny: everyone.deny } : { allow: "0", deny: "0" };
-    await sql`update codes set everyone_overwrite = ${sql.json(saved)} where id = ${code.id}`;
-    code.everyone_overwrite = saved;
-  }
-
-  const reason = "Lockroom: channel protected by a code";
-  await rest.put(Routes.channelPermission(code.channel_id, botUserId), {
-    body: { type: OverwriteType.Member, allow: String(view | P.SendMessages), deny: "0" },
-    reason,
-  });
-  await rest.put(Routes.channelPermission(code.channel_id, code.role_id), {
-    body: { type: OverwriteType.Role, allow: String(BigInt(role?.allow ?? 0) | view), deny: String(BigInt(role?.deny ?? 0) & ~view) },
-    reason,
-  });
-  await rest.put(Routes.channelPermission(code.channel_id, code.guild_id), {
-    body: { type: OverwriteType.Role, allow: String(BigInt(everyone?.allow ?? 0) & ~view), deny: String(BigInt(everyone?.deny ?? 0) | view) },
-    reason,
-  });
-  invalidate(`guild:${code.guild_id}:channels`);
-}
-
-async function removePermissions(code: Code): Promise<void> {
-  if (!code.manage_permissions || !code.channel_id) return;
-  const reason = "Lockroom: channel protection removed";
-  const ignoreGone = (err: unknown) => {
-    if (![10003, 10009, 10011].includes(apiErrorCode(err) ?? 0)) throw err;
-  };
-  const prev = code.everyone_overwrite;
-  if (prev && (prev.allow !== "0" || prev.deny !== "0")) {
-    await rest
-      .put(Routes.channelPermission(code.channel_id, code.guild_id), { body: { type: OverwriteType.Role, ...prev }, reason })
-      .catch(ignoreGone);
-  } else {
-    await rest.delete(Routes.channelPermission(code.channel_id, code.guild_id), { reason }).catch(ignoreGone);
-  }
-  await rest.delete(Routes.channelPermission(code.channel_id, code.role_id), { reason }).catch(ignoreGone);
-  // Another code may still need the bot overwrite on this channel.
-  const [{ others } = { others: 0 }] = await sql<{ others: number }[]>`
-    select count(*)::int as others from codes where channel_id = ${code.channel_id} and manage_permissions and id <> ${code.id}`;
-  if (!others) await rest.delete(Routes.channelPermission(code.channel_id, botUserId), { reason }).catch(ignoreGone);
-  await sql`update codes set everyone_overwrite = null where id = ${code.id}`;
-  code.everyone_overwrite = null;
-  invalidate(`guild:${code.guild_id}:channels`);
-}
-
 // ---------- Panels ----------
 
 /** A panel stays a draft (not posted) until it has a button, unless `force` posts it anyway. */
@@ -329,10 +254,11 @@ export async function publishPanel(panelId: string, opts: { repost?: boolean; fo
   if (!panel.message_id && !buttons.length && !opts.force) return panel;
   const codes = await store.panelCodes(panelId);
   const body = renderPanel(panel, buttons, codes, await guildLang(panel.guild_id));
-  const name = panel.bot_name ?? null;
+  // Posted through a webhook as soon as the panel has its own name or avatar.
+  const author = panel.bot_name || panel.bot_avatar_url ? `${panel.bot_name ?? ""}\n${panel.bot_avatar_url ?? ""}` : null;
 
-  // A webhook message can't change its author name, and a bot message can't become a webhook one.
-  if (panel.message_id && (opts.repost || (panel.posted_as ?? null) !== name)) {
+  // A webhook message can't change its author, and a bot message can't become a webhook one.
+  if (panel.message_id && (opts.repost || (panel.posted_as ?? null) !== author)) {
     await deletePanelMessage(panel);
     panel.message_id = null;
   }
@@ -351,12 +277,15 @@ export async function publishPanel(panelId: string, opts: { repost?: boolean; fo
   }
 
   let message: APIMessage;
-  if (name) {
+  if (author) {
+    const me = await botMember(panel.guild_id);
+    const username = panel.bot_name ?? me.nick ?? me.user.global_name ?? me.user.username;
+    const avatarUrl = panel.bot_avatar_url ?? memberAvatarUrl(panel.guild_id, me);
     const post = async () => {
       const { id, token } = await panelWebhook(panel);
       const query = new URLSearchParams({ wait: "true", with_components: "true" });
       return (await rest.post(Routes.webhook(id, token), {
-        body: { ...body, username: name, avatar_url: memberAvatarUrl(panel.guild_id, await botMember(panel.guild_id)) },
+        body: { ...body, username, avatar_url: avatarUrl },
         query,
         auth: false,
       })) as APIMessage;
@@ -373,8 +302,8 @@ export async function publishPanel(panelId: string, opts: { repost?: boolean; fo
   } else {
     message = (await rest.post(Routes.channelMessages(panel.channel_id), { body })) as APIMessage;
   }
-  await sql`update panels set message_id = ${message.id}, posted_as = ${name}, updated_at = now() where id = ${panel.id}`;
-  return { ...panel, message_id: message.id, posted_as: name };
+  await sql`update panels set message_id = ${message.id}, posted_as = ${author}, updated_at = now() where id = ${panel.id}`;
+  return { ...panel, message_id: message.id, posted_as: author };
 }
 
 const WITH_COMPONENTS = new URLSearchParams({ with_components: "true" });
@@ -453,15 +382,21 @@ function imageType(bytes: Buffer): string | null {
   return null;
 }
 
+/** A PNG, JPEG, GIF or WebP image of at most 4 MB, from a data: URL. */
+function parseImage(dataUrl: string): { type: string; bytes: Buffer } {
+  const m = /^data:image\/[a-z+.-]+;base64,([A-Za-z0-9+/]+={0,2})$/.exec(dataUrl);
+  const bytes = m ? Buffer.from(m[1]!, "base64") : Buffer.alloc(0);
+  const type = imageType(bytes);
+  if (!type) throw new UserError(tx("The image must be a PNG, JPEG, GIF or WebP file.", "L'image doit être un fichier PNG, JPEG, GIF ou WebP."));
+  if (bytes.length > MAX_AVATAR_BYTES) throw new UserError(tx("The image is too large (4 MB max).", "L'image est trop lourde (4 Mo maximum)."));
+  return { type, bytes };
+}
+
 /** Bot avatar on one server, from a data: URL; null restores the global avatar. Not stored by Lockroom. */
 export async function setBotAvatar(guildId: string, dataUrl: string | null): Promise<void> {
   let avatar: string | null = null;
   if (dataUrl) {
-    const m = /^data:image\/[a-z+.-]+;base64,([A-Za-z0-9+/]+={0,2})$/.exec(dataUrl);
-    const bytes = m ? Buffer.from(m[1]!, "base64") : Buffer.alloc(0);
-    const type = imageType(bytes);
-    if (!type) throw new UserError(tx("The avatar must be a PNG, JPEG, GIF or WebP image.", "L'avatar doit être une image PNG, JPEG, GIF ou WebP."));
-    if (bytes.length > MAX_AVATAR_BYTES) throw new UserError(tx("The avatar is too large (4 MB max).", "L'avatar est trop lourd (4 Mo maximum)."));
+    const { type, bytes } = parseImage(dataUrl);
     avatar = `data:image/${type};base64,${bytes.toString("base64")}`;
   }
   try {
@@ -473,18 +408,85 @@ export async function setBotAvatar(guildId: string, dataUrl: string | null): Pro
   invalidate(`guild:${guildId}:bot`);
 }
 
+type ImageKind = "image" | "avatar";
+
+/** Server-wide settings; undefined leaves a field as it is. */
+export interface GuildSettingsInput {
+  logChannelId?: string | null;
+  /** null follows the server's Discord language. */
+  language?: Lang | null;
+  botName?: string | null;
+  /** data: URL; null restores the global avatar. */
+  botAvatar?: string | null;
+}
+
+export async function updateGuildSettings(guildId: string, input: GuildSettingsInput): Promise<void> {
+  await store.upsertGuild(guildId);
+  if (input.logChannelId !== undefined) {
+    if (input.logChannelId) await checkLogChannel(guildId, input.logChannelId);
+    await sql`update guilds set log_channel_id = ${input.logChannelId}, updated_at = now() where id = ${guildId}`;
+  }
+  if (input.botName !== undefined) await setBotNickname(guildId, input.botName);
+  if (input.botAvatar !== undefined) await setBotAvatar(guildId, input.botAvatar);
+  if (input.language !== undefined) {
+    const before = await guildLang(guildId);
+    await sql`update guilds set language = ${input.language}, updated_at = now() where id = ${guildId}`;
+    // Panels carry default labels in the guild language.
+    if ((await guildLang(guildId)) !== before) {
+      for (const p of await store.guildPanels(guildId)) void publishPanel(p.id).catch((err) => logError("Republish failed", err));
+    }
+  }
+}
+
+/** Stores an uploaded panel image or bot avatar and returns its public URL; the hash in it changes with the file. */
+async function savePanelImage(panelId: string, kind: ImageKind, dataUrl: string): Promise<string> {
+  const { type, bytes } = parseImage(dataUrl);
+  const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
+  await sql`
+    insert into panel_images (panel_id, kind, type, hash, data) values (${panelId}, ${kind}, ${type}, ${hash}, ${bytes})
+    on conflict (panel_id, kind) do update set type = excluded.type, hash = excluded.hash, data = excluded.data, created_at = now()`;
+  return `${config.publicUrl}/images/panels/${panelId}/${hash}.${type === "jpeg" ? "jpg" : type}`;
+}
+
+/** The image behind a public URL, if the hash still matches. */
+export async function panelImage(panelId: string, hash: string): Promise<{ type: string; data: Buffer } | null> {
+  if (!/^[0-9a-f-]{36}$/.test(panelId)) return null;
+  const [row] = await sql<{ type: string; data: Buffer }[]>`select type, data from panel_images where panel_id = ${panelId} and hash = ${hash}`;
+  return row ?? null;
+}
+
+/** undefined keeps the current URL, null removes the file, a data: URL replaces it. */
+async function panelImageUrl(panelId: string, kind: ImageKind, value: string | null | undefined, current: string | null): Promise<string | null> {
+  if (value === undefined) return current;
+  if (value === null) {
+    await sql`delete from panel_images where panel_id = ${panelId} and kind = ${kind}`;
+    return null;
+  }
+  return savePanelImage(panelId, kind, value);
+}
+
 export async function createPanel(guildId: string, input: PanelInput): Promise<Panel> {
   await checkPanelChannel(guildId, input.channelId);
   const title = clean(input.title, 200);
   if (!title) throw new UserError(tx("The panel needs a title.", "Le panneau a besoin d'un titre."));
   const botName = cleanBotName(input.botName);
-  if (botName) await checkWebhookPermission(guildId, input.channelId);
+  if (botName || input.botAvatar) await checkWebhookPermission(guildId, input.channelId);
   const [panel] = await sql<Panel[]>`
     insert into panels (guild_id, channel_id, title, description, color, image_url, bot_name)
     values (${guildId}, ${input.channelId}, ${title}, ${clean(input.description, 2000) ?? ""},
             ${input.color ?? DEFAULT_COLOR}, ${validImageUrl(clean(input.imageUrl, 500))}, ${botName})
     returning *`;
-  return panel!;
+  if (!input.image && !input.botAvatar) return panel!;
+  try {
+    const imageUrl = input.image ? await savePanelImage(panel!.id, "image", input.image) : panel!.image_url;
+    const avatarUrl = input.botAvatar ? await savePanelImage(panel!.id, "avatar", input.botAvatar) : null;
+    const [withImages] = await sql<Panel[]>`
+      update panels set image_url = ${imageUrl}, bot_avatar_url = ${avatarUrl} where id = ${panel!.id} returning *`;
+    return withImages!;
+  } catch (err) {
+    await sql`delete from panels where id = ${panel!.id}`;
+    throw err;
+  }
 }
 
 export async function updatePanel(panel: Panel, input: PanelInput): Promise<Panel> {
@@ -493,13 +495,16 @@ export async function updatePanel(panel: Panel, input: PanelInput): Promise<Pane
   const moved = input.channelId !== panel.channel_id;
   if (moved) await checkPanelChannel(panel.guild_id, input.channelId);
   const botName = input.botName === undefined ? panel.bot_name : cleanBotName(input.botName);
-  if (botName && (moved || !panel.webhook_id)) await checkWebhookPermission(panel.guild_id, input.channelId);
+  const webhook = botName || (input.botAvatar === undefined ? panel.bot_avatar_url : input.botAvatar);
+  if (webhook && (moved || !panel.webhook_id)) await checkWebhookPermission(panel.guild_id, input.channelId);
+  const imageUrl = await panelImageUrl(panel.id, "image", input.image, panel.image_url);
+  const botAvatarUrl = await panelImageUrl(panel.id, "avatar", input.botAvatar, panel.bot_avatar_url);
   if (moved) await deletePanelMessage(panel);
   // The webhook belongs to the old channel.
   await sql`
     update panels set channel_id = ${input.channelId}, title = ${title},
       description = ${clean(input.description, 2000) ?? ""}, color = ${input.color ?? panel.color},
-      image_url = ${validImageUrl(clean(input.imageUrl, 500))}, bot_name = ${botName},
+      image_url = ${imageUrl}, bot_name = ${botName}, bot_avatar_url = ${botAvatarUrl},
       message_id = ${moved ? null : panel.message_id},
       webhook_id = ${moved ? null : panel.webhook_id}, webhook_token = ${moved ? null : panel.webhook_token},
       updated_at = now()
@@ -600,15 +605,6 @@ export async function deleteButton(button: Button, actor: Actor): Promise<void> 
 
 // ---------- Codes ----------
 
-async function checkCodeChannel(guildId: string, channelId: string | null | undefined, manage: boolean, actor: Actor): Promise<void> {
-  if (!channelId) return;
-  if (!manage) {
-    await channelInGuild(guildId, channelId);
-    return;
-  }
-  await checkActorChannel(guildId, await checkProtectedChannel(guildId, channelId), actor);
-}
-
 export async function createCode(button: Button, input: CodeInput, actor: Actor, opts: { publish?: boolean } = {}): Promise<Code> {
   const password = (input.password ?? "").trim();
   if (!password) throw new UserError(tx("A code is required.", "Il faut un code."));
@@ -617,9 +613,8 @@ export async function createCode(button: Button, input: CodeInput, actor: Actor,
     throw new UserError(tx(`A button holds at most ${MAX_CODES_PER_BUTTON} codes.`, `Un bouton contient au plus ${MAX_CODES_PER_BUTTON} codes.`));
   }
   const name = clean(input.name, 80);
-  const channelId = input.channelId || null;
-  const manage = (input.managePermissions ?? true) && !!channelId;
-  await checkCodeChannel(button.guild_id, channelId, manage, actor);
+  const announceChannelId = input.announceChannelId || null;
+  if (announceChannelId) await checkPanelChannel(button.guild_id, announceChannelId);
   if (input.roleId) await checkRole(button.guild_id, input.roleId, actor);
 
   let roleId = input.roleId ?? null;
@@ -637,63 +632,34 @@ export async function createCode(button: Button, input: CodeInput, actor: Actor,
   }
 
   const [code] = await sql<Code[]>`
-    insert into codes (guild_id, button_id, name, role_id, role_managed, channel_id, manage_permissions,
-      welcome_message, announce_unlocks, password_enc)
-    values (${button.guild_id}, ${button.id}, ${name}, ${roleId}, ${roleManaged}, ${channelId}, ${manage},
-      ${clean(input.welcomeMessage, 1500)}, ${input.announceUnlocks ?? false}, ${encrypt(password)})
+    insert into codes (guild_id, button_id, name, role_id, role_managed, announce_channel_id, welcome_message, password_enc)
+    values (${button.guild_id}, ${button.id}, ${name}, ${roleId}, ${roleManaged}, ${announceChannelId},
+      ${clean(input.welcomeMessage, 1500)}, ${encrypt(password)})
     returning *`;
-
-  try {
-    await applyPermissions(code!);
-  } catch (err) {
-    // Nobody has the role yet: a role created for this code can go.
-    await rollbackCode(code!).catch(() => {});
-    await sql`delete from codes where id = ${code!.id}`;
-    throw err;
-  }
   if (opts.publish !== false) await publishPanel(button.panel_id);
   return code!;
 }
 
 export async function updateCode(code: Code, input: CodeInput, actor: Actor): Promise<Code> {
   const roleId = input.roleId ?? code.role_id;
-  const channelId = input.channelId === undefined ? code.channel_id : input.channelId || null;
-  const manage = (input.managePermissions ?? code.manage_permissions) && !!channelId;
-  const channelChanged = channelId !== code.channel_id || manage !== code.manage_permissions;
+  const announceChannelId = input.announceChannelId === undefined ? code.announce_channel_id : input.announceChannelId || null;
   const roleChanged = roleId !== code.role_id;
   await checkCodesAccess([code], actor);
   if (roleChanged) await checkRole(code.guild_id, roleId, actor);
-  if (channelChanged || roleChanged) await checkCodeChannel(code.guild_id, channelId, manage, actor);
-
-  if (channelChanged || roleChanged) await removePermissions(code);
+  if (announceChannelId && announceChannelId !== code.announce_channel_id) await checkPanelChannel(code.guild_id, announceChannelId);
 
   const password = (input.password ?? "").trim();
   const [updated] = await sql<Code[]>`
     update codes set
       name = ${input.name === undefined ? code.name : clean(input.name, 80)},
       role_id = ${roleId}, role_managed = ${roleChanged ? false : code.role_managed},
-      channel_id = ${channelId}, manage_permissions = ${manage},
+      announce_channel_id = ${announceChannelId},
       welcome_message = ${input.welcomeMessage === undefined ? code.welcome_message : clean(input.welcomeMessage, 1500)},
-      announce_unlocks = ${input.announceUnlocks ?? code.announce_unlocks},
       password_enc = ${password ? encrypt(password) : code.password_enc},
       password_hash = ${password ? null : code.password_hash},
       updated_at = now()
     where id = ${code.id} returning *`;
-
-  if (channelChanged || roleChanged) await applyPermissions(updated!);
   return updated!;
-}
-
-/**
- * Undoes a code whose creation failed: nobody has its role yet, so the channel and a role made for it
- * can go. Deleting a code never does this: roles and channel permissions stay, members keep access.
- */
-async function rollbackCode(code: Code): Promise<void> {
-  await removePermissions(code).catch((err) => logError("removePermissions failed", err));
-  if (code.role_managed) {
-    await rest.delete(Routes.guildRole(code.guild_id, code.role_id), { reason: "Lockroom: code creation failed" }).catch(() => {});
-    invalidate(`guild:${code.guild_id}:roles`);
-  }
 }
 
 export async function deleteCode(code: Code, actor: Actor): Promise<void> {
@@ -762,10 +728,10 @@ async function log(guildId: string, color: number, text: string): Promise<void> 
 /** Fire-and-forget: join announcement and log line after a role is assigned or removed. */
 export async function notify(button: Button, code: Code, userId: string, kind: "unlock" | "release"): Promise<void> {
   const t = tr(await guildLang(button.guild_id));
-  if (kind === "unlock" && code.announce_unlocks && code.channel_id) {
+  if (kind === "unlock" && code.announce_channel_id) {
     await rest
-      .post(Routes.channelMessages(code.channel_id), {
-        body: { content: t(`👋 <@${userId}> joined the channel.`, `👋 <@${userId}> a rejoint le salon.`), allowed_mentions: { users: [userId] } },
+      .post(Routes.channelMessages(code.announce_channel_id), {
+        body: { content: t(`👋 <@${userId}> joined <@&${code.role_id}>.`, `👋 <@${userId}> a rejoint <@&${code.role_id}>.`), allowed_mentions: { users: [userId] } },
       })
       .catch((err) => logError("Announcement failed", err));
   }

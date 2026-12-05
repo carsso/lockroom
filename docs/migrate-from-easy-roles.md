@@ -1,6 +1,6 @@
 # Migrate from easy-roles
 
-The importer reads a Mongo export of easy-roles. Each menu becomes a Lockroom panel posted in the same channel, with the same title, text and color. Each code-protected button becomes a Lockroom button with one code, reusing the existing role and the same code (compared exactly, as before). Channel permissions are left alone: Lockroom only assigns the role. When a role opens exactly one channel, that channel is detected and gets an "Open the channel" link.
+The importer reads a Mongo export of easy-roles. Each menu becomes a Lockroom panel posted in the same channel, with the same title, text and color. Each code-protected button becomes a Lockroom button with one code, reusing the existing role and the same code (compared exactly, as before). Channel permissions are left alone: Lockroom only assigns the role.
 
 Buttons without a code are not imported. Neither are images attached to menus (temporary Discord links): set them again from the dashboard.
 

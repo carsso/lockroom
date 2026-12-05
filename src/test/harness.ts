@@ -116,7 +116,7 @@ export function memberOf(userId: string, roles: string[] = [], permissions = "0"
 }
 
 /** A fake guild with one panel, one button and one code, stored like the dashboard would. */
-export async function seed(opts: { password?: string; maxAttempts?: number; cooldown?: number; channelManaged?: boolean } = {}) {
+export async function seed(opts: { password?: string; maxAttempts?: number; cooldown?: number; announce?: boolean } = {}) {
   const g = fake.addGuild();
   const role = fake.addRole(g, { name: "Member", position: 10 });
   const channel = g.channels[0]!;
@@ -127,8 +127,8 @@ export async function seed(opts: { password?: string; maxAttempts?: number; cool
     insert into buttons (guild_id, panel_id, label, max_attempts, cooldown_seconds)
     values (${g.id}, ${panel!.id}, 'Enter', ${opts.maxAttempts ?? 3}, ${opts.cooldown ?? 300}) returning id`;
   const [code] = await sql<{ id: string }[]>`
-    insert into codes (guild_id, button_id, role_id, channel_id, manage_permissions, password_enc)
-    values (${g.id}, ${button!.id}, ${role.id}, ${opts.channelManaged ? channel.id : null}, ${!!opts.channelManaged},
+    insert into codes (guild_id, button_id, role_id, announce_channel_id, password_enc)
+    values (${g.id}, ${button!.id}, ${role.id}, ${opts.announce ? channel.id : null},
             ${service.encrypt(opts.password ?? "open sesame")}) returning id`;
   return { g, role, channel, panelId: panel!.id, buttonId: button!.id, codeId: code!.id };
 }

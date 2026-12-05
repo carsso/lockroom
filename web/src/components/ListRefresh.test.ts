@@ -6,7 +6,7 @@ import type { GuildDetail } from "../api";
 import { toasts } from "../toast";
 import ListRefresh from "./ListRefresh.vue";
 
-const freshChannels = [{ id: "c9", name: "new", type: 0, parentId: null, position: 0, canLock: true, canPost: true, canWebhook: true }];
+const freshChannels = [{ id: "c9", name: "new", type: 0, parentId: null, position: 0, canPost: true, canWebhook: true }];
 const freshRoles = [{ id: "r9", name: "New role", color: 0, position: 1, assignable: true }];
 
 describe("ListRefresh", () => {
