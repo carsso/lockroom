@@ -20,6 +20,8 @@ import { checkLegacyHash, codesMatch, decryptCode, encryptCode } from "./passwor
 import * as store from "./store.js";
 import { DEFAULT_COLOR, MAX_BUTTONS_PER_PANEL, MAX_CODES_PER_BUTTON, UserError, type Button, type Code, type Panel } from "./types.js";
 import { logError } from "../log.js";
+import { emojify } from "../emoji.js";
+import shortcodes from "../emoji-shortcodes.json" with { type: "json" };
 
 export const PANEL_CHANNEL_TYPES = [ChannelType.GuildText, ChannelType.GuildAnnouncement, ChannelType.GuildVoice];
 
@@ -99,7 +101,7 @@ export async function matchingCodes(button: Button, codes: Code[], input: string
 // ---------- Validation ----------
 
 function clean(s: string | null | undefined, max: number): string | null {
-  const v = (s ?? "").trim();
+  const v = emojify((s ?? "").trim(), shortcodes);
   return v ? v.slice(0, max) : null;
 }
 

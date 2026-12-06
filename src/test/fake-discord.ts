@@ -44,6 +44,7 @@ export interface FakeGuild {
   roles: FakeRole[];
   channels: FakeChannel[];
   members: Map<string, FakeMember>;
+  emojis?: { id: string; name: string; animated?: boolean; available?: boolean }[];
 }
 
 export interface FakeCall {
@@ -216,7 +217,7 @@ export class FakeDiscord {
       const g = this.guilds.get(m[1]!);
       if (!g) return notFound(10004, "Unknown Guild");
       const rest = m[2] ?? "";
-      if (method === "GET" && rest === "") return [200, { id: g.id, name: g.name, icon: g.icon, owner_id: g.owner_id, preferred_locale: g.preferred_locale, roles: g.roles }];
+      if (method === "GET" && rest === "") return [200, { id: g.id, name: g.name, icon: g.icon, owner_id: g.owner_id, preferred_locale: g.preferred_locale, roles: g.roles, emojis: g.emojis ?? [] }];
       if (method === "GET" && rest === "/channels") return [200, g.channels];
       if (method === "GET" && rest === "/roles") return [200, g.roles];
       if (method === "POST" && rest === "/roles") {

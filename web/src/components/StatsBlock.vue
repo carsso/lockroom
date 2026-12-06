@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { emojify } from "../emoji";
 import { computed, ref, watch } from "vue";
 import { api, relative, type GuildDetail } from "../api";
 import { roleOf } from "../guild";
@@ -141,7 +142,7 @@ const panelTitle = (id: string) => props.d.panels.find((p) => p.id === id)?.titl
           <tbody>
             <tr v-for="r in rows" :key="r.id">
               <td>
-                <span class="strong">{{ r.label }}</span>
+                <span class="strong">{{ emojify(r.label) }}</span>
                 <span v-if="!r.enabled" class="faint"> · {{ t.stats.disabled }}</span>
                 <span v-if="kind === 'guild'" class="faint small"> · {{ panelTitle(r.panel_id) }}</span>
               </td>

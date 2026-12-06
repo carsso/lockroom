@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from "vue";
 import { api, generateCode, relative, type Button, type Code, type Event, type GuildDetail } from "../api";
-import { channelChoices, channelIcon, roleChoices, roleOf } from "../guild";
+import { channelChoices, channelIcon, mentionNames, roleChoices, roleOf } from "../guild";
 import { discordText, t } from "../i18n";
 import { toast, toastError } from "../toast";
 import ConfirmButton from "./ConfirmButton.vue";
 import CreateRole from "./CreateRole.vue";
+import EmojiPicker from "./EmojiPicker.vue";
+import RichInput from "./RichInput.vue";
+import { emojiDisplay, emojify } from "../emoji";
 import type { PreviewButton } from "./DiscordMessage.vue";
 import RoleChip from "./RoleChip.vue";
 import SearchSelect from "./SearchSelect.vue";
@@ -65,6 +68,9 @@ const form = reactive({
   maxAttempts: 5,
   cooldownMinutes: 5,
 });
+const emojiPreview = computed(() => emojiDisplay(form.emoji) ?? (form.emoji ? { char: form.emoji } : null));
+const emojiPicker = ref<InstanceType<typeof EmojiPicker>>();
+const names = computed(() => mentionNames(props.d));
 const codes = ref<CodeDraft[]>([]);
 let nextKey = 0;
 
@@ -267,11 +273,19 @@ const EVENT_ICONS: Record<Event["kind"], string> = { unlock: "✓", fail: "✕",
       <div class="name-row">
         <div class="field emoji-field">
           <label :for="fid('emoji')">{{ t.button.emoji }}</label>
-          <input :id="fid('emoji')" v-model="form.emoji" class="input" maxlength="64" placeholder="—" />
+          <div class="emoji-box">
+            <button :id="fid('emoji')" type="button" class="input emoji-value" :title="t.emoji.open" @click="emojiPicker?.open()">
+              <img v-if="emojiPreview?.url" :src="emojiPreview.url" :alt="form.emoji" />
+              <template v-else-if="emojiPreview">{{ emojiPreview.char }}</template>
+              <span v-else class="faint">—</span>
+            </button>
+            <button v-if="form.emoji" type="button" class="emoji-clear" :aria-label="t.emoji.clear" :title="t.emoji.clear" @click="form.emoji = ''">×</button>
+            <EmojiPicker ref="emojiPicker" :emojis="d.emojis" hide-trigger @pick="form.emoji = $event" />
+          </div>
         </div>
         <div class="field">
           <label :for="fid('label')">{{ t.button.label }}</label>
-          <input :id="fid('label')" v-model="form.label" class="input" maxlength="80" required :placeholder="t.button.labelPlaceholder" />
+          <RichInput :id="fid('label')" v-model="form.label" :label="t.button.label" :maxlength="80" required :placeholder="t.button.labelPlaceholder" />
         </div>
       </div>
       <div class="field">
@@ -290,7 +304,7 @@ const EVENT_ICONS: Record<Event["kind"], string> = { unlock: "✓", fail: "✕",
       </div>
       <div class="field">
         <label :for="fid('desc')">{{ t.button.description }} <span class="faint">{{ t.common.optional }}</span></label>
-        <textarea :id="fid('desc')" v-model="form.description" class="input" rows="2" maxlength="1000" :placeholder="t.button.descriptionPlaceholder" />
+        <RichInput :id="fid('desc')" v-model="form.description" :label="t.button.description" multiline markdown :emojis="d.emojis" :names="names" :maxlength="1000" :rows="2" :placeholder="t.button.descriptionPlaceholder" />
         <p class="help">{{ t.button.descriptionHelp }}</p>
       </div>
     </fieldset>
@@ -300,7 +314,7 @@ const EVENT_ICONS: Record<Event["kind"], string> = { unlock: "✓", fail: "✕",
       <p class="help">{{ t.button.codesHelp }}</p>
       <div v-for="(c, i) in visibleCodes" :key="c.key" class="code-card">
         <div class="code-head">
-          <strong>{{ t.code.title(i + 1) }}<template v-if="c.name"> · {{ c.name }}</template></strong>
+          <strong>{{ t.code.title(i + 1) }}<template v-if="c.name"> · {{ emojify(c.name) }}</template></strong>
           <button v-if="visibleCodes.length > 1 && !c.locked" type="button" class="btn btn-sm btn-ghost" @click="removeCode(c)">{{ t.code.remove }}</button>
         </div>
 
@@ -353,7 +367,7 @@ const EVENT_ICONS: Record<Event["kind"], string> = { unlock: "✓", fail: "✕",
           <div class="after-body">
             <div class="field">
               <label :for="fid('welcome', c.key)">{{ t.code.extraMessage }} <span class="faint">{{ t.common.optional }}</span></label>
-              <textarea :id="fid('welcome', c.key)" v-model="c.welcomeMessage" class="input" rows="2" maxlength="1500" :placeholder="t.code.extraPlaceholder" />
+              <RichInput :id="fid('welcome', c.key)" v-model="c.welcomeMessage" :label="t.code.extraMessage" multiline markdown :emojis="d.emojis" :names="names" :maxlength="1500" :rows="2" :placeholder="t.code.extraPlaceholder" />
               <p class="help">{{ t.code.extraHelp(dt.roleAssigned("@…")) }}</p>
             </div>
             <label class="toggle">
@@ -469,12 +483,44 @@ legend {
 }
 .name-row {
   display: grid;
-  grid-template-columns: 80px 1fr;
+  grid-template-columns: 112px 1fr;
   gap: 12px;
 }
-.emoji-field .input {
-  text-align: center;
+.emoji-box {
+  position: relative;
+}
+.emoji-value {
+  display: grid;
+  place-items: center;
+  width: 100%;
   font-size: 1.2rem;
+  cursor: pointer;
+}
+.emoji-value img {
+  width: 1.5em;
+  height: 1.5em;
+  object-fit: contain;
+}
+.emoji-clear {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--faint);
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.emoji-clear:hover,
+.emoji-clear:focus-visible {
+  color: var(--text);
+  background: var(--surface-2);
 }
 .styles {
   display: flex;

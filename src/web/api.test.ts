@@ -92,6 +92,20 @@ describe("server access", { skip: !hasDb }, () => {
     assert.ok(body.channels.some((c: any) => c.id === g.channels[0]!.id));
   });
 
+  test("a server page lists the custom emoji the bot can use", async () => {
+    const g = fake.addGuild();
+    g.emojis = [
+      { id: snowflake(), name: "blob" },
+      { id: snowflake(), name: "dance", animated: true },
+      { id: snowflake(), name: "gone", available: false },
+    ];
+    const { body } = await json(await call("GET", `/api/guilds/${g.id}`, { session: await managerOf(g) }));
+    assert.deepEqual(body.emojis, [
+      { id: g.emojis[0]!.id, name: "blob", animated: false },
+      { id: g.emojis[1]!.id, name: "dance", animated: true },
+    ]);
+  });
+
   test("the log channel must belong to the server", async () => {
     const g = fake.addGuild();
     const other = fake.addGuild();

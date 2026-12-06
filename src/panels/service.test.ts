@@ -62,6 +62,13 @@ describe("validation and limits", { skip: !hasDb }, () => {
     await assert.rejects(service.createPanel(g.id, { ...base, channelId: snowflake() }), /doesn't exist/);
   });
 
+  test("emoji shortcodes are saved as emoji, since Discord leaves them as text in bot messages", async () => {
+    const { g, channel } = await seed();
+    const p = await service.createPanel(g.id, { channelId: channel.id, title: ":circus_tent: Events", description: "Hi :wave: `:x:`" });
+    assert.equal(p.title, "🎪 Events");
+    assert.equal(p.description, "Hi 👋 `:x:`");
+  });
+
   test("a code needs a password, and a button holds a limited number of codes", async () => {
     const { g, buttonId, role } = await seed();
     const actor = await owner(g);

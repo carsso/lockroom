@@ -419,3 +419,100 @@ select.input {
     transition: none !important;
   }
 }
+
+/* A field with an emoji picker button tucked in its top right corner. */
+.rich-field {
+  position: relative;
+}
+.rich-field > .emoji-trigger {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+}
+.rich {
+  padding-right: 40px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: text;
+}
+.rich.multi {
+  min-height: calc(var(--rows, 3) * 1.5em + 18px);
+  max-height: 60vh;
+  overflow-y: auto;
+}
+.rich:empty::before {
+  content: attr(data-placeholder);
+  color: var(--faint);
+  pointer-events: none;
+}
+.rich .rt-mk {
+  color: var(--faint);
+  font-weight: 400;
+  font-style: normal;
+}
+.rich .rt-code {
+  padding: 0 3px;
+  border-radius: 4px;
+  background: var(--surface);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+}
+.rich .rt-spoiler {
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--text) 18%, transparent);
+}
+.rich .rt-h1 {
+  font-size: 1.5em;
+  font-weight: 700;
+}
+.rich .rt-h2 {
+  font-size: 1.25em;
+  font-weight: 700;
+}
+.rich .rt-h3 {
+  font-size: 1.1em;
+  font-weight: 700;
+}
+.rich .rt-sub {
+  font-size: 0.85em;
+  color: var(--muted);
+}
+.rich .rt-quote {
+  box-shadow: inset 3px 0 0 var(--border);
+  padding-left: 8px;
+}
+.rich .rt-atom {
+  user-select: all;
+}
+.rich .emoji {
+  width: 1.375em;
+  height: 1.375em;
+  vertical-align: -0.3em;
+  object-fit: contain;
+}
+.rich .mention {
+  padding: 0 3px;
+  border-radius: 3px;
+  background: rgba(88, 101, 242, 0.3);
+  color: #c9cdfb;
+  font-weight: 500;
+}
+.rich .mention.role {
+  --role: #c9cdfb;
+  background: color-mix(in srgb, var(--role) 20%, transparent);
+  color: var(--role);
+}
+/* Carries id, required and maxlength for labels and validation; the editor above is what people use. */
+.rich-proxy {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+  resize: none;
+}

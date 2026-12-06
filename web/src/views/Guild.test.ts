@@ -135,7 +135,7 @@ describe("Guild", () => {
     expect(team!.find(".button-stats").text()).toBe("never");
     expect(team!.find(".pill-danger").text()).toBe("1 ✕");
 
-    expect(beta!.find(".button-emoji").text()).toBe("🔘");
+    expect(beta!.find(".button-emoji img").attributes("src")).toBe("https://cdn.discordapp.com/emojis/1.webp?size=48");
     expect(beta!.find("strong").text()).toBe("Beta disabledimportedcode to re-enter");
     // Two codes on one role: one chip, and the most recent unlock.
     expect(beta!.findAll(".chip")).toHaveLength(1);

@@ -2,6 +2,7 @@
 import { computed } from "vue";
 import { hex } from "../api";
 import { discordText, lang as uiLang, type Lang } from "../i18n";
+import { customEmoji, emojify } from "../emoji";
 import { discordMarkdown, type MentionNames } from "../md";
 
 export interface PreviewButton {
@@ -34,8 +35,8 @@ const md = (s: string) => discordMarkdown(s, props.names, { channel: dt.value.ch
 const asList = computed(() => props.buttons.some((b) => b.description) && 1 + (props.imageUrl ? 1 : 0) + props.buttons.length * 3 + 2 <= 40);
 const STYLE_CLASS: Record<number, string> = { 1: "primary", 2: "secondary", 3: "success", 4: "danger" };
 const styleOf = (b: PreviewButton) => (b.enabled ? (STYLE_CLASS[b.style ?? 1] ?? "primary") : "secondary");
-const emoji = (e: string | null | undefined) => (e && !e.startsWith("<") ? e : e ? "◆" : "");
-const labelOf = (b: PreviewButton) => b.label || dt.value.button;
+const emoji = (e: string | null | undefined) => (e && !e.startsWith("<") ? emojify(e) : "");
+const labelOf = (b: PreviewButton) => emojify(b.label) || dt.value.button;
 const now = computed(() => new Date().toLocaleTimeString(lng.value, { hour: "2-digit", minute: "2-digit" }));
 </script>
 
@@ -62,11 +63,11 @@ const now = computed(() => new Date().toLocaleTimeString(lng.value, { hour: "2-d
           <hr class="dc-sep" />
           <div v-for="(b, i) in buttons" :key="i" class="dc-section" :class="{ editing: i === highlight }">
             <div class="dc-text" v-html="md(`**${labelOf(b)}**${b.enabled ? '' : dt.disabled}${b.description ? `\n${b.description}` : ''}`)" />
-            <span class="dc-btn" :class="[styleOf(b), { off: !b.enabled }]">{{ emoji(b.emoji) }} {{ labelOf(b) }}</span>
+            <span class="dc-btn" :class="[styleOf(b), { off: !b.enabled }]"><img v-if="b.emoji && customEmoji(b.emoji)" class="emoji" :src="customEmoji(b.emoji)!.url" :alt="customEmoji(b.emoji)!.name" />{{ emoji(b.emoji) }} {{ labelOf(b) }}</span>
           </div>
         </template>
         <div v-else class="dc-buttons">
-          <span v-for="(b, i) in buttons" :key="i" class="dc-btn" :class="[styleOf(b), { off: !b.enabled, editing: i === highlight }]">{{ emoji(b.emoji) }} {{ labelOf(b) }}</span>
+          <span v-for="(b, i) in buttons" :key="i" class="dc-btn" :class="[styleOf(b), { off: !b.enabled, editing: i === highlight }]"><img v-if="b.emoji && customEmoji(b.emoji)" class="emoji" :src="customEmoji(b.emoji)!.url" :alt="customEmoji(b.emoji)!.name" />{{ emoji(b.emoji) }} {{ labelOf(b) }}</span>
         </div>
       </div>
     </div>
@@ -178,6 +179,13 @@ const now = computed(() => new Date().toLocaleTimeString(lng.value, { hour: "2-d
   padding: 1px 4px;
   border-radius: 4px;
   font-size: 0.85em;
+}
+.dc :deep(.emoji),
+.dc-btn .emoji {
+  width: 1.375em;
+  height: 1.375em;
+  vertical-align: -0.3em;
+  object-fit: contain;
 }
 .dc-text :deep(.mention) {
   padding: 0 3px;

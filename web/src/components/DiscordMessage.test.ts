@@ -1,5 +1,6 @@
 import { mount } from "@vue/test-utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadEmoji } from "../emoji";
 import { setLang } from "../i18n";
 import DiscordMessage, { type PreviewButton } from "./DiscordMessage.vue";
 
@@ -49,12 +50,19 @@ describe("DiscordMessage", () => {
     const buttons = [btn({ style: 3, emoji: "🔑" }), btn({ label: "", style: 4 }), btn({ label: "Off", enabled: false, style: 3 }), btn({ emoji: "<:lock:123>" })];
     const w = mount(DiscordMessage, { props: { ...base, buttons, highlight: 1 } });
     expect(w.find(".dc-buttons").exists()).toBe(true);
-    expect(labels(w)).toEqual(["🔑 Team", "Button", "Off", "◆ Team"]);
+    expect(labels(w)).toEqual(["🔑 Team", "Button", "Off", "Team"]);
+    expect(w.findAll(".dc-btn")[3]!.find("img.emoji").attributes("src")).toBe("https://cdn.discordapp.com/emojis/123.webp?size=48");
     const classes = w.findAll(".dc-btn").map((b) => b.classes());
     expect(classes[0]).toContain("success");
     expect(classes[1]).toEqual(expect.arrayContaining(["danger", "editing"]));
     expect(classes[2]).toEqual(expect.arrayContaining(["secondary", "off"]));
     expect(classes[3]).toContain("primary");
+  });
+
+  it("turns shortcodes into emoji in labels and button emoji", async () => {
+    await loadEmoji();
+    const w = mount(DiscordMessage, { props: { ...base, buttons: [btn({ label: ":tent: Events", emoji: ":key:" })] } });
+    expect(labels(w)).toEqual(["🔑 ⛺ Events"]);
   });
 
   it("switches to a list when a button has a text", () => {

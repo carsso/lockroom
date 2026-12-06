@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { loadEmoji } from "./emoji";
 import { discordMarkdown } from "./md";
 
 const md = (s: string, names = {}) => discordMarkdown(s, names);
@@ -39,8 +40,12 @@ describe("discordMarkdown formatting", () => {
     expect(md("#no space")).toBe("<div>#no space</div>");
   });
 
-  it("turns custom emoji into their :name:", () => {
-    expect(md("<:wave:123456> <a:party:987>")).toBe("<div>:wave: :party:</div>");
+  it("shows custom emoji from Discord's CDN", () => {
+    const imgs = [...dom(md("<:wave:123456> <a:party:987>")).querySelectorAll("img.emoji")];
+    expect(imgs.map((i) => [i.getAttribute("src"), i.getAttribute("alt")])).toEqual([
+      ["https://cdn.discordapp.com/emojis/123456.webp?size=48", ":wave:"],
+      ["https://cdn.discordapp.com/emojis/987.gif?size=48", ":party:"],
+    ]);
   });
 });
 
@@ -131,5 +136,13 @@ describe("HTML escaping", () => {
 
   it("never produces a link", () => {
     expect(dom(md("https://example.com javascript:alert(1)")).querySelector("a")).toBeNull();
+  });
+});
+
+describe("discordMarkdown emoji shortcodes", () => {
+  it("turns :name: into emoji once the map is loaded, outside code spans", async () => {
+    await loadEmoji();
+    expect(md(":circus_tent:  EVENTS information  :circus_tent:")).toBe("<div>🎪  EVENTS information  🎪</div>");
+    expect(md("`:smile:` :nope: 10:30:45")).toBe("<div><code>:smile:</code> :nope: 10:30:45</div>");
   });
 });

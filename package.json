@@ -11,6 +11,7 @@
     "@types/node": "^24.19.4",
     "@vitejs/plugin-vue": "^6.1.1",
     "@vue/test-utils": "^2.6.0",
+    "emojibase-data": "18.0.0",
     "happy-dom": "^21.0.4",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
@@ -38,6 +39,7 @@
     "test": "node --import tsx --test --test-concurrency=1 \"src/**/*.test.ts\"",
     "typecheck": "tsc -p . --noEmit && tsc -p tsconfig.test.json && vue-tsc -p web --noEmit",
     "import:easy-roles": "node dist/import/easy-roles.js",
-    "test:web": "vitest run --config web/vitest.config.ts"
+    "test:web": "vitest run --config web/vitest.config.ts",
+    "emoji": "node scripts/emoji-shortcodes.mjs"
   }
 }

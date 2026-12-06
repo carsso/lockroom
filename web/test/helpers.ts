@@ -54,6 +54,7 @@ export function guildDetail(over: Partial<GuildDetail> = {}): GuildDetail {
     bot: { manageRoles: true, topRolePosition: 10, nick: null, username: "Lockroom", avatarUrl: "", customAvatar: false, missing: [], inviteUrl: "" },
     channels: [],
     roles: [],
+    emojis: [],
     settings: { log_channel_id: null, language: null },
     panels: [],
     buttons: [],

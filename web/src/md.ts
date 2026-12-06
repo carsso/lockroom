@@ -1,3 +1,5 @@
+import { emojify } from "./emoji";
+
 const escape = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
 export interface MentionNames {
@@ -10,7 +12,7 @@ export function discordMarkdown(text: string, names: MentionNames = {}, fallback
   const inline = (s: string) => {
     // Code spans are set aside first: Discord formats nothing inside them.
     const spans: string[] = [];
-    return escape(s)
+    return escape(emojify(s))
       .replace(/`([^`]+)`/g, (_, code: string) => `\u0000${spans.push(code) - 1}\u0000`)
       .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
       .replace(/(^|[^*])\*(?!\s)(.+?)\*/g, "$1<em>$2</em>")
@@ -22,7 +24,9 @@ export function discordMarkdown(text: string, names: MentionNames = {}, fallback
         const style = Number.isInteger(color) && color > 0 ? ` style="--role:#${color.toString(16).padStart(6, "0")}"` : "";
         return `<span class="mention role"${style}>@${escape(role?.name ?? fallback.role)}</span>`;
       })
-      .replace(/&lt;a?:(\w+):\d+&gt;/g, ":$1:")
+      .replace(/&lt;(a?):(\w+):(\d+)&gt;/g, (_, a: string, name: string, id: string) =>
+        `<img class="emoji" src="https://cdn.discordapp.com/emojis/${id}.${a ? "gif" : "webp"}?size=48" alt=":${name}:" title=":${name}:" />`,
+      )
       .replace(/\u0000(\d+)\u0000/g, (_, n: string) => `<code>${spans[Number(n)]}</code>`);
   };
   return text

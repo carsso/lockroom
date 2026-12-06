@@ -281,6 +281,15 @@ const en = {
       revoke: "role removed by an admin",
     },
   },
+  emoji: {
+    open: "Insert an emoji",
+    clear: "Remove the emoji",
+    title: "Emoji",
+    search: "Search an emoji",
+    server: "This server",
+    none: "No emoji found.",
+    groups: ["Smileys", "People", "Components", "Animals & nature", "Food & drink", "Travel & places", "Activities", "Objects", "Symbols", "Flags"],
+  },
   code: {
     title: (n: number) => `Code ${n}`,
     value: "Code",
@@ -608,6 +617,15 @@ const fr: Messages = {
       release: "a retiré son rôle",
       revoke: "rôle retiré par un admin",
     },
+  },
+  emoji: {
+    open: "Insérer un emoji",
+    clear: "Retirer l'emoji",
+    title: "Emoji",
+    search: "Chercher un emoji (en anglais)",
+    server: "Ce serveur",
+    none: "Aucun emoji trouvé.",
+    groups: ["Smileys", "Personnes", "Composants", "Animaux et nature", "Nourriture", "Voyages et lieux", "Activités", "Objets", "Symboles", "Drapeaux"],
   },
   code: {
     title: (n) => `Code ${n}`,

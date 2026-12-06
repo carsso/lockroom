@@ -287,6 +287,10 @@ api.get("/guilds/:gid", async (c) => {
       .filter((r) => r.id !== guildId)
       .sort((a, b) => b.position - a.position)
       .map((r) => ({ id: r.id, name: r.name, color: r.color, position: r.position, assignable: !r.managed && r.position < top })),
+    // Custom emoji the bot can post on this server, for the dashboard's emoji picker.
+    emojis: (g.emojis ?? [])
+      .filter((e) => e.id && e.name && e.available !== false)
+      .map((e) => ({ id: e.id!, name: e.name!, animated: !!e.animated })),
     settings,
     panels: panels.map(publicPanel),
     buttons: buttons.map((b) => ({ ...b, codes: codes.filter((x) => x.button_id === b.id).map(publicCode) })),

@@ -83,11 +83,18 @@ export interface Button {
   codes: Code[];
 }
 
+export interface CustomEmoji {
+  id: string;
+  name: string;
+  animated: boolean;
+}
+
 export interface GuildDetail {
   guild: { id: string; name: string; icon: string | null; lang: Lang };
   bot: { manageRoles: boolean; topRolePosition: number; nick: string | null; username: string; avatarUrl: string; customAvatar: boolean; missing: string[]; inviteUrl: string };
   channels: Channel[];
   roles: Role[];
+  emojis: CustomEmoji[];
   settings: { log_channel_id: string | null; language: Lang | null };
   panels: Panel[];
   buttons: Button[];

@@ -9,6 +9,8 @@ import SearchSelect from "../components/SearchSelect.vue";
 import StatsCard from "../components/StatsCard.vue";
 import { channelChoices, channelName, mentionNames, roleOf } from "../guild";
 import { t, type Lang } from "../i18n";
+import { emojify } from "../emoji";
+import ButtonEmoji from "../components/ButtonEmoji.vue";
 import { reloadOnReturn } from "../invite";
 import { useRouter } from "vue-router";
 import { toast, toastError } from "../toast";
@@ -165,7 +167,7 @@ const buttonLink = (b: Button) => `/guilds/${props.gid}/panels/${b.panel_id}?but
         <div class="panel-body">
           <div class="panel-head">
             <div>
-              <h2>{{ p.title }}</h2>
+              <h2>{{ emojify(p.title) }}</h2>
               <p class="muted small">
                 {{ t.guild.postedIn }} <strong>{{ channelName(d, p.channel_id) }}</strong>
                 <span v-if="!p.message_id" class="pill pill-accent" :title="t.panel.draft">{{ t.guild.draft }}</span>
@@ -180,9 +182,9 @@ const buttonLink = (b: Button) => `/guilds/${props.gid}/panels/${b.panel_id}?but
           <ul class="buttons">
             <li v-for="b in p.buttons" :key="b.id">
               <RouterLink :to="buttonLink(b)" class="button-row">
-                <span class="button-emoji">{{ b.emoji && !b.emoji.startsWith("<") ? b.emoji : "🔘" }}</span>
+                <span class="button-emoji"><ButtonEmoji :value="b.emoji" /></span>
                 <span class="button-main">
-                  <strong>{{ b.label }} <span v-if="!b.enabled" class="pill">{{ t.guild.disabled }}</span><span v-if="b.imported_from" class="pill">{{ t.guild.imported }}</span><span v-if="b.codes.some((c) => !c.code_readable)" class="pill pill-danger" :title="t.guild.reenterCodeTitle">{{ t.guild.reenterCode }}</span></strong>
+                  <strong>{{ emojify(b.label) }} <span v-if="!b.enabled" class="pill">{{ t.guild.disabled }}</span><span v-if="b.imported_from" class="pill">{{ t.guild.imported }}</span><span v-if="b.codes.some((c) => !c.code_readable)" class="pill pill-danger" :title="t.guild.reenterCodeTitle">{{ t.guild.reenterCode }}</span></strong>
                   <span class="button-meta">
                     <span class="muted">{{ t.guild.codes(b.codes.length) }}</span>
                     <RoleChip v-for="r in rolesOf(b)" :key="r" :role="roleOf(d, r)" />

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { bodiesOf, bodyOf, button, calls, channel, code, deferred, guildDetail, json, mockFetch, role, settle } from "../../test/helpers";
 import type { Code } from "../api";
 import ButtonForm from "./ButtonForm.vue";
+import EmojiPicker from "./EmojiPicker.vue";
 import ConfirmButton from "./ConfirmButton.vue";
 import ListRefresh from "./ListRefresh.vue";
 import StatsBlock from "./StatsBlock.vue";
@@ -194,7 +195,7 @@ describe("ButtonForm", () => {
     it("sends options from the toggles and number fields", async () => {
       const { w, fn } = await mountNew({ "POST /api/panels/p1/buttons": { button: { id: "b9" } } });
       await w.find('input[maxlength="80"][required]').setValue("Team");
-      await w.find('input[maxlength="64"]').setValue("🔑");
+      w.findComponent(EmojiPicker).vm.$emit("pick", "🔑");
       await w.find('textarea[maxlength="1000"]').setValue("For staff.");
       const toggles = w.findAll("fieldset")[2]!.findAll('input[type="checkbox"]');
       await toggles[0]!.setValue(false);
@@ -301,6 +302,15 @@ describe("ButtonForm", () => {
   });
 
   describe("existing button", () => {
+    it("shows the emoji as Discord will and removes it whole with ×", async () => {
+      const { w } = await mountExisting({ ...buttonData(), button: { ...existing, emoji: "<:partyblob:42>" } });
+      expect(w.find(".emoji-value img").attributes("src")).toBe("https://cdn.discordapp.com/emojis/42.webp?size=48");
+      await w.find(".emoji-clear").trigger("click");
+      expect(w.find(".emoji-value").text()).toBe("—");
+      expect(w.find(".emoji-clear").exists()).toBe(false);
+      expect(w.emitted("preview")!.at(-1)![0]).toMatchObject({ emoji: null });
+    });
+
     it("shows a skeleton, then fills the form from GET /api/buttons/:id", async () => {
       const fn = mockFetch({ "GET /api/buttons/b1": buttonData() });
       const w = mount(ButtonForm, { props: { d, panelId: "p1", button: existing } });
@@ -308,7 +318,7 @@ describe("ButtonForm", () => {
       await settle();
       expect(calls(fn)).toEqual([["GET", "/api/buttons/b1"]]);
       expect((w.find('input[maxlength="80"][required]').element as HTMLInputElement).value).toBe("Team");
-      expect((w.find('input[maxlength="64"]').element as HTMLInputElement).value).toBe("🔑");
+      expect(w.find(".emoji-value").text()).toBe("🔑");
       expect(w.find(".style-btn.on").text()).toBe("Green");
       expect((w.find('input[max="50"]').element as HTMLInputElement).value).toBe("3");
       expect((w.find('input[max="1440"]').element as HTMLInputElement).value).toBe("10");

@@ -8,11 +8,14 @@ import DiscordMessage, { type PreviewButton } from "../components/DiscordMessage
 import DiscordModal from "../components/DiscordModal.vue";
 import RoleChip from "../components/RoleChip.vue";
 import SearchSelect from "../components/SearchSelect.vue";
+import RichInput from "../components/RichInput.vue";
 import ImagePick from "../components/ImagePick.vue";
 import ListRefresh from "../components/ListRefresh.vue";
 import StatsCard from "../components/StatsCard.vue";
 import { channelChoices, channelName, mentionNames, roleOf } from "../guild";
 import { t } from "../i18n";
+import { emojify } from "../emoji";
+import ButtonEmoji from "../components/ButtonEmoji.vue";
 import { reloadOnReturn } from "../invite";
 import { toast, toastError } from "../toast";
 
@@ -225,7 +228,6 @@ async function move(i: number, delta: number) {
   }
 }
 
-const emojiOf = (e: string | null) => (e && !e.startsWith("<") ? e : "🔘");
 const uniqueRoles = (b: Button) => [...new Set(b.codes.map((c) => c.role_id))];
 </script>
 
@@ -236,7 +238,7 @@ const uniqueRoles = (b: Button) => [...new Set(b.codes.map((c) => c.role_id))];
 
     <template v-else>
       <header class="head">
-        <h1>{{ isNew ? t.panel.newTitle : form.title || t.panel.fallbackTitle }}</h1>
+        <h1>{{ isNew ? t.panel.newTitle : emojify(form.title) || t.panel.fallbackTitle }}</h1>
         <span v-if="panel && !panel.message_id" class="pill pill-accent" :title="t.panel.draft">{{ t.guild.draft }}</span>
         <span v-else-if="panel" class="pill">{{ t.panel.postedIn }} {{ channelName(d, panel.channel_id) }}</span>
       </header>
@@ -260,11 +262,11 @@ const uniqueRoles = (b: Button) => [...new Set(b.codes.map((c) => c.role_id))];
             </div>
             <div class="field">
               <label for="p-title">{{ t.common.title }}</label>
-              <input id="p-title" v-model="form.title" class="input" maxlength="200" required :placeholder="t.panel.titlePlaceholder" />
+              <RichInput id="p-title" v-model="form.title" :label="t.common.title" markdown :emojis="d.emojis" :names="names" :maxlength="200" required :placeholder="t.panel.titlePlaceholder" />
             </div>
             <div class="field">
               <label for="p-desc">{{ t.common.text }} <span class="faint">{{ t.common.optional }}</span></label>
-              <textarea id="p-desc" v-model="form.description" class="input" maxlength="2000" rows="3" :placeholder="t.panel.textPlaceholder" />
+              <RichInput id="p-desc" v-model="form.description" :label="t.common.text" multiline markdown :emojis="d.emojis" :names="names" :maxlength="2000" :rows="3" :placeholder="t.panel.textPlaceholder" />
               <p class="help">{{ t.panel.markdownHelp }}</p>
             </div>
             <div class="grid-2">
@@ -332,9 +334,9 @@ const uniqueRoles = (b: Button) => [...new Set(b.codes.map((c) => c.role_id))];
                 <li v-for="(b, i) in buttons" :key="b.id" :class="{ open: editing === b.id }">
                   <div class="row-head">
                     <button type="button" class="row-main" :aria-expanded="editing === b.id" @click="open(editing === b.id ? null : b.id)">
-                      <span class="row-emoji">{{ emojiOf(b.emoji) }}</span>
+                      <span class="row-emoji"><ButtonEmoji :value="b.emoji" /></span>
                       <span class="row-text">
-                        <strong>{{ b.label }}</strong>
+                        <strong>{{ emojify(b.label) }}</strong>
                         <span class="row-meta">
                           <span class="muted">{{ t.guild.codes(b.codes.length) }}</span>
                           <RoleChip v-for="r in uniqueRoles(b)" :key="r" :role="roleOf(d, r)" />
