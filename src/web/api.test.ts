@@ -33,6 +33,15 @@ describe("API basics", { skip: !hasDb }, () => {
     assert.match(res.headers.get("strict-transport-security") ?? "", /max-age=/);
   });
 
+  test("the deep health check reports the database and Discord", async () => {
+    const { clearHealthCache } = await import("../health.js");
+    clearHealthCache();
+    assert.deepEqual(await json(await app.request("/health/deep")), { status: 200, body: { status: "ok", database: "ok", discord: "ok" } });
+    clearHealthCache();
+    fake.failNext("GET", /^\/users\/@me$/, 50001);
+    assert.deepEqual(await json(await app.request("/health/deep")), { status: 503, body: { status: "down", database: "ok", discord: "down" } });
+  });
+
   test("the legal endpoint is public and holds no secret", async () => {
     const { status, body } = await json(await app.request("/api/legal"));
     assert.equal(status, 200);

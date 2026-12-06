@@ -11,6 +11,7 @@ import { loadPublicKey, verifySignature } from "./discord/verify.js";
 import { api } from "./web/api.js";
 import { auth } from "./web/auth.js";
 import { devIndexHtml, isDev } from "./instance.js";
+import { deepHealth } from "./health.js";
 
 const publicKey = loadPublicKey(config.publicKey);
 const webRoot = new URL("../web/dist/", import.meta.url);
@@ -38,6 +39,11 @@ app.use(
 );
 
 app.get("/health", (c) => c.text("ok"));
+// For uptime monitors: 503 when the database or Discord can't be reached.
+app.get("/health/deep", async (c) => {
+  const { ok, database, discord } = await deepHealth();
+  return c.json({ status: ok ? "ok" : "down", database, discord }, ok ? 200 : 503);
+});
 
 // Signed requests stay valid 5 minutes: remember ids for that long so one can't be replayed.
 const recent = new Map<string, number>();
