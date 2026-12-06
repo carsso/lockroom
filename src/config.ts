@@ -17,6 +17,8 @@ export const config = {
   /** Base of Discord's API; tests point it at a local fake. */
   discordApi: (optional("DISCORD_API_URL") ?? "https://discord.com/api").replace(/\/+$/, ""),
   port: Number(process.env.PORT ?? 3000),
+  /** Listen address; 127.0.0.1 when the container shares the host network. */
+  host: optional("HOST") ?? "0.0.0.0",
   ownerIds: new Set((process.env.OWNER_IDS ?? "").split(",").map((s) => s.trim()).filter(Boolean)),
   devGuildId: process.env.DEV_GUILD_ID || undefined,
   encryptionKey: encryptionKey(),

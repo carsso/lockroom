@@ -55,6 +55,24 @@ In the server settings, Lockroom's role must sit above the roles it hands out.
 
 Back up `ENCRYPTION_KEY` with the rest of your configuration. Without it, stored codes can't be read.
 
+If a host firewall rewrites iptables (CSF, for example), it can wipe Docker's rules: the container then loses outgoing traffic, and Docker can't create the compose network. Use the host network instead, with a `docker-compose.override.yml` next to the compose file:
+
+```yaml
+services:
+  app:
+    network_mode: host
+    ports: !reset []
+    environment:
+      HOST: 127.0.0.1
+      PORT: "8083"
+      DATABASE_URL: postgres://lockroom:${POSTGRES_PASSWORD}@127.0.0.1:55433/lockroom
+  postgres:
+    network_mode: host
+    command: ["postgres", "-c", "listen_addresses=127.0.0.1", "-c", "port=55433"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 55433 -U lockroom"]
+```
+
 ## Discord commands
 
 | Command | What it does |

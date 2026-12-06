@@ -10,7 +10,7 @@ import { purgeOldData } from "./panels/store.js";
 await migrate();
 await registerCommands().catch((err) => logError("Slash command registration failed", err));
 
-serve({ fetch: app.fetch, port: config.port, hostname: "0.0.0.0" }, (info) => {
+serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
   console.log(`Lockroom listening on :${info.port} (${config.publicUrl})`);
 });
 
