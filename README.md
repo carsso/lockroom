@@ -106,3 +106,5 @@ The tests empty that database. Never point `TEST_DATABASE_URL` at real data.
 ## License
 
 [MIT](LICENSE)
+
+Lockroom is not affiliated with, endorsed by or sponsored by Discord Inc.
