@@ -124,4 +124,19 @@ describe("store", { skip: !hasDb }, () => {
     assert.equal(days.length, 30);
     assert.equal(days.at(-1)!.assigned, 2);
   });
+
+  test("daily stats split days in the given time zone", async () => {
+    const { buttonId, codeId } = await seed();
+    await store.recordEvent(buttonId, codeId, snowflake(), "unlock");
+    // 23:00 UTC two days ago: already the next day in Paris.
+    await sql`update events set created_at = date_trunc('day', now() at time zone 'UTC') at time zone 'UTC' - interval '2 days' + interval '23 hours'`;
+    const utcDay = (ago: number) => new Date(Date.now() - ago * 86_400_000).toISOString().slice(0, 10);
+    const dayOf = async (tz: string) => (await store.daily({ buttonId }, 30, tz)).find((d) => d.assigned)?.day;
+    assert.equal(await dayOf("UTC"), utcDay(2));
+    assert.equal(await dayOf("Europe/Paris"), utcDay(1));
+    const { knownTimeZone } = await import("../db.js");
+    assert.equal(await knownTimeZone("Europe/Paris"), "Europe/Paris");
+    assert.equal(await knownTimeZone("Mars/Olympus"), null);
+    assert.equal(await knownTimeZone("'; drop table events; --"), null);
+  });
 });

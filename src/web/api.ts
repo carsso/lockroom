@@ -2,7 +2,7 @@ import { DiscordAPIError } from "@discordjs/rest";
 import { ChannelType } from "discord-api-types/v10";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { sql } from "../db.js";
+import { knownTimeZone, sql } from "../db.js";
 import { canManageGuild, channelPermissions, has, highestRolePosition, memberPermissions, P, REQUIRED_PERMISSIONS } from "../discord/permissions.js";
 import * as discord from "../discord/rest.js";
 import * as service from "../panels/service.js";
@@ -41,6 +41,8 @@ api.use("*", async (c, next) => {
 
 /** The web UI sends X-Lang; other clients fall back to Accept-Language. */
 const requestLang = (c: Context): Lang => langOf(c.req.header("X-Lang") ?? c.req.header("Accept-Language"));
+/** The browser's time zone, so stats days match the viewer's calendar. */
+const requestTimeZone = (c: Context) => knownTimeZone(c.req.header("X-Time-Zone"));
 
 api.onError((err, c) => {
   const lang = requestLang(c);
@@ -438,21 +440,24 @@ api.get("/guilds/:gid/stats", async (c) => {
   const guildId = c.req.param("gid");
   await guildAccess(c, guildId);
   const scope = { guildId };
-  const [stats, daily, buttons] = await Promise.all([store.stats(scope), store.daily(scope), store.buttonStats(scope)]);
+  const timeZone = await requestTimeZone(c);
+  const [stats, daily, buttons] = await Promise.all([store.stats(scope), store.daily(scope, 30, timeZone), store.buttonStats(scope)]);
   return c.json({ stats, daily, buttons });
 });
 
 api.get("/panels/:id/stats", async (c) => {
   const panel = await panelAccess(c);
   const scope = { panelId: panel.id };
-  const [stats, daily, buttons] = await Promise.all([store.stats(scope), store.daily(scope), store.buttonStats(scope)]);
+  const timeZone = await requestTimeZone(c);
+  const [stats, daily, buttons] = await Promise.all([store.stats(scope), store.daily(scope, 30, timeZone), store.buttonStats(scope)]);
   return c.json({ stats, daily, buttons });
 });
 
 api.get("/buttons/:id/stats", async (c) => {
   const button = await buttonAccess(c);
   const scope = { buttonId: button.id };
-  const [stats, daily, codes] = await Promise.all([store.stats(scope), store.daily(scope), store.codeStats(button.id)]);
+  const timeZone = await requestTimeZone(c);
+  const [stats, daily, codes] = await Promise.all([store.stats(scope), store.daily(scope, 30, timeZone), store.codeStats(button.id)]);
   return c.json({ stats, daily, codes });
 });
 
@@ -471,12 +476,14 @@ api.get("/admin/overview", async (c) => {
       count(e.id) filter (where e.kind = 'unlock')::int as unlocks, max(e.created_at) as last_activity
     from buttons b left join events e on e.button_id = b.id group by b.guild_id`;
   const byId = new Map(perGuild.map((r) => [r.guild_id, r]));
+  const timeZone = await requestTimeZone(c);
   const daily = await sql<{ day: string; unlocks: number; fails: number }[]>`
     select to_char(d, 'YYYY-MM-DD') as day,
       count(e.id) filter (where e.kind = 'unlock')::int as unlocks,
       count(e.id) filter (where e.kind = 'fail')::int as fails
-    from generate_series(current_date - 29, current_date, interval '1 day') d
-    left join events e on e.created_at >= d and e.created_at < d + interval '1 day'
+    from (select coalesce(${timeZone}::text, current_setting('TimeZone')) as tz) z
+    cross join lateral generate_series(((now() at time zone z.tz)::date - 29)::timestamp, (now() at time zone z.tz)::date::timestamp, interval '1 day') d
+    left join events e on e.created_at >= (d at time zone z.tz) and e.created_at < ((d + interval '1 day') at time zone z.tz)
     group by d order by d`;
   return c.json({
     totals: { ...totals, guilds: botGuilds.length },

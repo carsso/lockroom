@@ -410,6 +410,9 @@ describe("remaining routes", { skip: !hasDb }, () => {
       assert.equal(body.daily.length, 30);
       assert.equal(body.buttons[0].assigned_30d, 1);
     }
+    // An unknown time zone falls back to the server's instead of failing.
+    const res = await call("GET", `/api/guilds/${g.id}/stats`, { session: s, headers: { "X-Time-Zone": "Mars/Olympus" } });
+    assert.equal(res.status, 200);
   });
 
   test("settings: bot name and language; a language change republishes the panels", async () => {

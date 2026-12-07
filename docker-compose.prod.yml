@@ -10,7 +10,10 @@ services:
       HOST: 127.0.0.1
       PORT: ${HOST_PORT:-8083}
       DATABASE_URL: postgres://lockroom:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (openssl rand -hex 24)}@127.0.0.1:${POSTGRES_PORT:-55433}/lockroom
-      TZ: Europe/Paris
+    # The host's time zone (zoneinfo too, or Node reports an alias such as Europe/Brussels).
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /usr/share/zoneinfo:/usr/share/zoneinfo:ro
     read_only: true
     tmpfs:
       - /tmp

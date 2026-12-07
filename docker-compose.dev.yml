@@ -6,7 +6,10 @@ services:
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (openssl rand -hex 24)}
       PORT: "3000"
-      TZ: Europe/Paris
+    # The host's time zone (zoneinfo too, or Node reports an alias such as Europe/Brussels).
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /usr/share/zoneinfo:/usr/share/zoneinfo:ro
     read_only: true
     tmpfs:
       - /tmp

@@ -118,7 +118,7 @@ export class ApiError extends Error {
 
 export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
   const method = init.method ?? "GET";
-  const headers: Record<string, string> = { "X-Lang": lang.value };
+  const headers: Record<string, string> = { "X-Lang": lang.value, "X-Time-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone };
   if (init.body !== undefined) headers["Content-Type"] = "application/json";
   if (method !== "GET" && session.me) headers["X-CSRF-Token"] = session.me.csrf;
   const res = await fetch(`/api${path}`, {

@@ -241,15 +241,16 @@ export function codeStats(buttonId: string) {
     order by c.created_at`;
 }
 
-/** Roles assigned and incorrect codes per day, oldest first, today included. */
-export function daily(scope: StatsScope, days = 30) {
+/** Roles assigned and incorrect codes per day in `timeZone` (default: the session's), oldest first, today included. */
+export function daily(scope: StatsScope, days = 30, timeZone: string | null = null) {
   const where = scopeWhere(scope);
   return sql<{ day: string; assigned: number; fails: number }[]>`
     select to_char(d, 'YYYY-MM-DD') as day,
       count(e.button_id) filter (where e.kind = 'unlock')::int as assigned,
       count(e.button_id) filter (where e.kind = 'fail')::int as fails
-    from generate_series(current_date - ${days - 1}::int, current_date, interval '1 day') d
+    from (select coalesce(${timeZone}::text, current_setting('TimeZone')) as tz) z
+    cross join lateral generate_series(((now() at time zone z.tz)::date - ${days - 1}::int)::timestamp, (now() at time zone z.tz)::date::timestamp, interval '1 day') d
     left join (select e.kind, e.created_at, e.button_id from events e join buttons b on b.id = e.button_id where ${where}) e
-      on e.created_at >= d and e.created_at < d + interval '1 day'
+      on e.created_at >= (d at time zone z.tz) and e.created_at < ((d + interval '1 day') at time zone z.tz)
     group by d order by d`;
 }

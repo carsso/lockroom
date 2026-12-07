@@ -121,7 +121,7 @@ describe("api()", () => {
 
   const headersOf = (fn: ReturnType<typeof mockFetch>, call = 0) => fn.mock.calls[call]![1]!.headers as Record<string, string>;
 
-  it("prefixes /api, sends the language and same-origin credentials, returns JSON", async () => {
+  it("prefixes /api, sends the language, time zone and same-origin credentials, returns JSON", async () => {
     const fn = mockFetch({ "GET /api/things": { ok: 1 } });
     setLang("fr");
     await expect(api("/things")).resolves.toEqual({ ok: 1 });
@@ -129,7 +129,7 @@ describe("api()", () => {
     expect(init.method).toBe("GET");
     expect(init.credentials).toBe("same-origin");
     expect(init.body).toBeUndefined();
-    expect(headersOf(fn)).toEqual({ "X-Lang": "fr" });
+    expect(headersOf(fn)).toEqual({ "X-Lang": "fr", "X-Time-Zone": Intl.DateTimeFormat().resolvedOptions().timeZone });
   });
 
   it("serializes a body as JSON", async () => {
