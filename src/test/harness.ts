@@ -43,6 +43,7 @@ export const { app } = await import("../server.js");
 export const store = await import("../panels/store.js");
 export const service = await import("../panels/service.js");
 export const discordRest = await import("../discord/rest.js");
+const { clearWriteLimits } = await import("../web/api.js");
 const { encryptCode } = await import("../panels/password.js");
 
 if (hasDb) await migrate();
@@ -53,6 +54,7 @@ after(() => sql.end({ timeout: 1 }));
 export async function reset(): Promise<void> {
   fake.reset();
   discordRest.clearCache();
+  clearWriteLimits();
   if (hasDb) await sql`truncate guilds, sessions restart identity cascade`;
 }
 

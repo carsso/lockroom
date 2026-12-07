@@ -218,7 +218,7 @@ async function attachmentDataUrl(i: APIModalSubmitInteraction, customId: string)
   return `data:image/png;base64,${bytes.toString("base64")}`;
 }
 
-async function saveSettings(i: APIModalSubmitInteraction, guildId: string, lang: Lang): Promise<APIInteractionResponseCallbackData> {
+async function saveSettings(i: APIModalSubmitInteraction, guildId: string, lang: Lang, actor: service.Actor): Promise<APIInteractionResponseCallbackData> {
   const t = tr(lang);
   const chosen = modalFields(i).find((c) => c.custom_id === "lang")?.value;
   const avatar = modalChecked(i, "resetavatar") ? null : ((await attachmentDataUrl(i, "avatar")) ?? undefined);
@@ -228,7 +228,7 @@ async function saveSettings(i: APIModalSubmitInteraction, guildId: string, lang:
     language: chosen === "en" || chosen === "fr" ? chosen : null,
     botName: modalValue(i, "botname").trim() || null,
     botAvatar: avatar,
-  });
+  }, actor);
   const lines = [
     t("### ✅ Settings saved", "### ✅ Réglages enregistrés"),
     `${t("Log channel: ", "Salon des logs : ")}${logChannelId ? `<#${logChannelId}>` : t("none", "aucun")}`,
@@ -609,7 +609,7 @@ async function onManager(i: APIMessageComponentInteraction, action: string, id: 
       case "editbtn":
         return { type: InteractionResponseType.Modal, data: editButtonModal(button, lang) };
       case "togglebtn":
-        return within(i, "update", async () => buttonView(await service.updateButton(button, { label: button.label, enabled: !button.enabled }), lang, actor));
+        return within(i, "update", async () => buttonView(await service.updateButton(button, { label: button.label, enabled: !button.enabled }, actor), lang, actor));
       case "delbtn": {
         const codes = await store.buttonCodes(button.id);
         return within(i, "update", async () =>
@@ -783,7 +783,7 @@ async function onModal(i: APIModalSubmitInteraction): Promise<APIInteractionResp
   const actor = { id: member.user.id };
   const panelChannelId = i.channel?.id ?? "";
 
-  if (parts[1] === "settings") return within(i, "new", () => saveSettings(i, guildId, lang));
+  if (parts[1] === "settings") return within(i, "new", () => saveSettings(i, guildId, lang, actor));
 
   if (parts[1] === "newpanel") {
     return within(i, "new", async () => {
@@ -794,7 +794,7 @@ async function onModal(i: APIModalSubmitInteraction): Promise<APIInteractionResp
         description: modalValue(i, "description"),
         color: parseColor(modalValue(i, "color"), 0xf5a524),
         botName: modalValue(i, "botname") || null,
-      });
+      }, actor);
       // Posted empty so it can be right-clicked to add buttons.
       try {
         await service.publishPanel(panel.id, { force: true });
@@ -821,7 +821,7 @@ async function onModal(i: APIModalSubmitInteraction): Promise<APIInteractionResp
             description: modalValue(i, "description"),
             color: parseColor(modalValue(i, "color"), panel.color),
             botName: modalValue(i, "botname") || null,
-          }),
+          }, actor),
           lang,
           actor,
         ),
@@ -844,7 +844,7 @@ async function onModal(i: APIModalSubmitInteraction): Promise<APIInteractionResp
     if (action === "editbtnok") {
       return within(i, "update", async () =>
         buttonView(
-          await service.updateButton(button, { label: modalValue(i, "label"), emoji: modalValue(i, "emoji") || null, description: modalValue(i, "description") }),
+          await service.updateButton(button, { label: modalValue(i, "label"), emoji: modalValue(i, "emoji") || null, description: modalValue(i, "description") }, actor),
           lang,
           actor,
         ),

@@ -18,7 +18,17 @@ import { apiErrorCode, botMember, guild, guildChannels, guildRoles, invalidate, 
 import { langOf, tr, tx, type Lang, type Text } from "../i18n.js";
 import { checkLegacyHash, codesMatch, decryptCode, encryptCode } from "./password.js";
 import * as store from "./store.js";
-import { DEFAULT_COLOR, MAX_BUTTONS_PER_PANEL, MAX_CODES_PER_BUTTON, UserError, type Button, type Code, type Panel } from "./types.js";
+import {
+  DEFAULT_COLOR,
+  MAX_BUTTONS_PER_PANEL,
+  MAX_CODES_PER_BUTTON,
+  MAX_IMAGE_BYTES_PER_GUILD,
+  MAX_PANELS_PER_GUILD,
+  UserError,
+  type Button,
+  type Code,
+  type Panel,
+} from "./types.js";
 import { logError } from "../log.js";
 import { emojify } from "../emoji.js";
 import shortcodes from "../emoji-shortcodes.json" with { type: "json" };
@@ -221,10 +231,7 @@ export async function createRole(guildId: string, name: string, actor: Actor): P
   if (!clean) throw new UserError(tx("The role needs a name.", "Le rôle doit avoir un nom."));
   const { perms } = await botContext(guildId);
   if (!has(perms, P.ManageRoles)) throw missingPermission(guildId, tx("Manage Roles", "Gérer les rôles"));
-  const a = await authority(guildId, actor);
-  if (!a.all && !has(a.perms, P.ManageRoles)) {
-    throw new UserError(tx("Creating a role takes the Manage Roles permission.", "Créer un rôle demande la permission « Gérer les rôles »."));
-  }
+  await checkActorCanCreateRole(guildId, actor);
   const role = (await rest.post(Routes.guildRoles(guildId), {
     body: { name: clean, permissions: "0", mentionable: false },
     reason: "Lockroom: role created from the dashboard",
@@ -233,16 +240,40 @@ export async function createRole(guildId: string, name: string, actor: Actor): P
   return role;
 }
 
-/** The log channel must be a text channel of the guild where the bot can write. */
-export const checkLogChannel = (guildId: string, channelId: string) => checkPanelChannel(guildId, channelId);
+async function checkActorCanCreateRole(guildId: string, actor: Actor): Promise<void> {
+  const a = await authority(guildId, actor);
+  if (!a.all && !has(a.perms, P.ManageRoles)) {
+    throw new UserError(tx("Creating a role takes the Manage Roles permission.", "Créer un rôle demande la permission « Gérer les rôles »."));
+  }
+}
 
-async function checkPanelChannel(guildId: string, channelId: string): Promise<void> {
+/** Channels the actor can see: the dashboard lists no others. */
+export async function actorCanView(guildId: string, actor: Actor): Promise<(channel: APIChannel) => boolean> {
+  const a = await authority(guildId, actor);
+  if (a.all) return () => true;
+  if (!a.member) return () => false;
+  const { g, roles } = await botContext(guildId);
+  const member = a.member;
+  return (channel) => has(channelPermissions(g, roles, member, channel), P.ViewChannel);
+}
+
+/** The log channel must be a text channel of the guild where the bot and the actor can write. */
+export const checkLogChannel = (guildId: string, channelId: string, actor: Actor) => checkPanelChannel(guildId, channelId, actor);
+
+/** Lockroom must be able to post there, and so must the actor: it can't post where they can't. */
+async function checkPanelChannel(guildId: string, channelId: string, actor: Actor): Promise<void> {
   const channel = await channelInGuild(guildId, channelId);
   if (!PANEL_CHANNEL_TYPES.includes(channel.type)) throw new UserError(tx("The panel must be posted in a text channel.", "Le panneau doit être posté dans un salon textuel."));
   const { g, roles, me } = await botContext(guildId);
   const perms = channelPermissions(g, roles, me, channel);
   if (!has(perms, P.ViewChannel) || !has(perms, P.SendMessages)) {
     throw new UserError(tx(`I can't send messages in <#${channelId}>.`, `Je ne peux pas écrire dans <#${channelId}>.`));
+  }
+  const a = await authority(guildId, actor);
+  if (a.all) return;
+  const mine = a.member ? channelPermissions(g, roles, a.member, channel) : 0n;
+  if (!has(mine, P.ViewChannel) || !has(mine, P.SendMessages)) {
+    throw new UserError(tx(`You can't send messages in <#${channelId}> yourself.`, `Tu ne peux pas écrire toi-même dans <#${channelId}>.`));
   }
 }
 
@@ -422,10 +453,10 @@ export interface GuildSettingsInput {
   botAvatar?: string | null;
 }
 
-export async function updateGuildSettings(guildId: string, input: GuildSettingsInput): Promise<void> {
+export async function updateGuildSettings(guildId: string, input: GuildSettingsInput, actor: Actor): Promise<void> {
   await store.upsertGuild(guildId);
   if (input.logChannelId !== undefined) {
-    if (input.logChannelId) await checkLogChannel(guildId, input.logChannelId);
+    if (input.logChannelId) await checkLogChannel(guildId, input.logChannelId, actor);
     await sql`update guilds set log_channel_id = ${input.logChannelId}, updated_at = now() where id = ${guildId}`;
   }
   if (input.botName !== undefined) await setBotNickname(guildId, input.botName);
@@ -443,6 +474,19 @@ export async function updateGuildSettings(guildId: string, input: GuildSettingsI
 /** Stores an uploaded panel image or bot avatar and returns its public URL; the hash in it changes with the file. */
 async function savePanelImage(panelId: string, kind: ImageKind, dataUrl: string): Promise<string> {
   const { type, bytes } = parseImage(dataUrl);
+  // Images live in the database: a server gets a fixed budget, the file being replaced excluded.
+  const [{ used } = { used: 0 }] = await sql<{ used: number }[]>`
+    select coalesce(sum(octet_length(i.data)), 0)::bigint::float8 as used
+    from panel_images i join panels p on p.id = i.panel_id
+    where p.guild_id = (select guild_id from panels where id = ${panelId}) and not (i.panel_id = ${panelId} and i.kind = ${kind})`;
+  if (used + bytes.length > MAX_IMAGE_BYTES_PER_GUILD) {
+    throw new UserError(
+      tx(
+        `This server's images take more than ${MAX_IMAGE_BYTES_PER_GUILD / 1024 / 1024} MB: remove some before adding new ones.`,
+        `Les images de ce serveur dépassent ${MAX_IMAGE_BYTES_PER_GUILD / 1024 / 1024} Mo : supprime-en avant d'en ajouter.`,
+      ),
+    );
+  }
   const hash = createHash("sha256").update(bytes).digest("hex").slice(0, 16);
   await sql`
     insert into panel_images (panel_id, kind, type, hash, data) values (${panelId}, ${kind}, ${type}, ${hash}, ${bytes})
@@ -467,8 +511,12 @@ async function panelImageUrl(panelId: string, kind: ImageKind, value: string | n
   return savePanelImage(panelId, kind, value);
 }
 
-export async function createPanel(guildId: string, input: PanelInput): Promise<Panel> {
-  await checkPanelChannel(guildId, input.channelId);
+export async function createPanel(guildId: string, input: PanelInput, actor: Actor): Promise<Panel> {
+  const [{ n } = { n: 0 }] = await sql<{ n: number }[]>`select count(*)::int as n from panels where guild_id = ${guildId}`;
+  if (n >= MAX_PANELS_PER_GUILD) {
+    throw new UserError(tx(`A server holds at most ${MAX_PANELS_PER_GUILD} panels.`, `Un serveur contient au plus ${MAX_PANELS_PER_GUILD} panneaux.`));
+  }
+  await checkPanelChannel(guildId, input.channelId, actor);
   const title = clean(input.title, 200);
   if (!title) throw new UserError(tx("The panel needs a title.", "Le panneau a besoin d'un titre."));
   const botName = cleanBotName(input.botName);
@@ -491,11 +539,11 @@ export async function createPanel(guildId: string, input: PanelInput): Promise<P
   }
 }
 
-export async function updatePanel(panel: Panel, input: PanelInput): Promise<Panel> {
+export async function updatePanel(panel: Panel, input: PanelInput, actor: Actor): Promise<Panel> {
   const title = clean(input.title, 200);
   if (!title) throw new UserError(tx("The panel needs a title.", "Le panneau a besoin d'un titre."));
   const moved = input.channelId !== panel.channel_id;
-  if (moved) await checkPanelChannel(panel.guild_id, input.channelId);
+  if (moved) await checkPanelChannel(panel.guild_id, input.channelId, actor);
   const botName = input.botName === undefined ? panel.bot_name : cleanBotName(input.botName);
   const webhook = botName || (input.botAvatar === undefined ? panel.bot_avatar_url : input.botAvatar);
   if (webhook && (moved || !panel.webhook_id)) await checkWebhookPermission(panel.guild_id, input.channelId);
@@ -580,7 +628,9 @@ export async function createButton(panel: Panel, input: ButtonInput, first: Code
   return { ...button!, position: n };
 }
 
-export async function updateButton(button: Button, input: ButtonInput): Promise<Button> {
+/** Same rule as deleting: attempt limits and the on/off switch guard every code of the button. */
+export async function updateButton(button: Button, input: ButtonInput, actor: Actor): Promise<Button> {
+  await checkCodesAccess(await store.buttonCodes(button.id), actor);
   const values = buttonValues(input, button);
   if (values.case_sensitive !== button.case_sensitive) {
     const legacy = (await store.buttonCodes(button.id)).some((c) => !c.password_enc);
@@ -616,7 +666,7 @@ export async function createCode(button: Button, input: CodeInput, actor: Actor,
   }
   const name = clean(input.name, 80);
   const announceChannelId = input.announceChannelId || null;
-  if (announceChannelId) await checkPanelChannel(button.guild_id, announceChannelId);
+  if (announceChannelId) await checkPanelChannel(button.guild_id, announceChannelId, actor);
   if (input.roleId) await checkRole(button.guild_id, input.roleId, actor);
 
   let roleId = input.roleId ?? null;
@@ -624,6 +674,7 @@ export async function createCode(button: Button, input: CodeInput, actor: Actor,
   if (!roleId) {
     const { perms } = await botContext(button.guild_id);
     if (!has(perms, P.ManageRoles)) throw missingPermission(button.guild_id, tx("Manage Roles", "Gérer les rôles"));
+    await checkActorCanCreateRole(button.guild_id, actor);
     const role = (await rest.post(Routes.guildRoles(button.guild_id), {
       body: { name: (name ?? button.label).slice(0, 100), permissions: "0", mentionable: false },
       reason: "Lockroom: role assigned by a code",
@@ -648,7 +699,7 @@ export async function updateCode(code: Code, input: CodeInput, actor: Actor): Pr
   const roleChanged = roleId !== code.role_id;
   await checkCodesAccess([code], actor);
   if (roleChanged) await checkRole(code.guild_id, roleId, actor);
-  if (announceChannelId && announceChannelId !== code.announce_channel_id) await checkPanelChannel(code.guild_id, announceChannelId);
+  if (announceChannelId && announceChannelId !== code.announce_channel_id) await checkPanelChannel(code.guild_id, announceChannelId, actor);
 
   const password = (input.password ?? "").trim();
   const [updated] = await sql<Code[]>`

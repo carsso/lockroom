@@ -92,6 +92,26 @@ describe("server access", { skip: !hasDb }, () => {
     assert.ok(body.channels.some((c: any) => c.id === g.channels[0]!.id));
   });
 
+  test("a server page lists only the channels the manager can see", async () => {
+    const g = fake.addGuild();
+    const secret = fake.addChannel(g, { name: "secret", permission_overwrites: [{ id: g.id, type: 0, allow: "0", deny: String(P.ViewChannel) }] });
+    const { body } = await json(await call("GET", `/api/guilds/${g.id}`, { session: await managerOf(g) }));
+    assert.ok(body.channels.some((c: any) => c.id === g.channels[0]!.id));
+    assert.ok(!body.channels.some((c: any) => c.id === secret.id));
+    const { body: all } = await json(await call("GET", `/api/guilds/${g.id}`, { session: await ownerOf(g) }));
+    assert.ok(all.channels.some((c: any) => c.id === secret.id));
+  });
+
+  test("writes are limited per user and minute", async () => {
+    const g = fake.addGuild();
+    const s = await managerOf(g);
+    for (let n = 0; n < 60; n++) assert.equal((await call("PATCH", `/api/guilds/${g.id}/settings`, { session: s, body: {} })).status, 200);
+    const res = await call("PATCH", `/api/guilds/${g.id}/settings`, { session: s, body: {} });
+    assert.equal(res.status, 429);
+    assert.ok(Number(res.headers.get("retry-after")) > 0);
+    assert.equal((await call("GET", `/api/guilds/${g.id}`, { session: s })).status, 200);
+  });
+
   test("a server page lists the custom emoji the bot can use", async () => {
     const g = fake.addGuild();
     g.emojis = [
@@ -151,6 +171,9 @@ describe("panels, buttons and codes", { skip: !hasDb }, () => {
     assert.equal(body.codes[0].code, null);
     assert.equal((await call("PATCH", `/api/codes/${codeId}`, { session: low, body: { password: "new" } })).status, 400);
     assert.equal((await call("DELETE", `/api/buttons/${buttonId}`, { session: low })).status, 400);
+    // Loosening the attempt limits would help guess the hidden code.
+    assert.equal((await call("PATCH", `/api/buttons/${buttonId}`, { session: low, body: { label: "Enter", maxAttempts: 50, cooldownSeconds: 10 } })).status, 400);
+    assert.equal((await store.getButton(buttonId))!.max_attempts, 3);
 
     const high = await managerOf(g, { manageRoles: true, position: 30 });
     const { body: seen } = await json(await call("GET", `/api/buttons/${buttonId}`, { session: high }));
@@ -172,6 +195,39 @@ describe("panels, buttons and codes", { skip: !hasDb }, () => {
     const [code] = await sql<{ announce_channel_id: string }[]>`select announce_channel_id from codes where role_id = ${role.id}`;
     assert.equal(code!.announce_channel_id, room.id);
     assert.equal(room.permission_overwrites.length, 0);
+  });
+
+  test("a code without a role creates one only for those who may manage roles", async () => {
+    const { g, panelId } = await seed();
+    const s = await managerOf(g, { position: 5 });
+    const before = g.roles.length;
+    const res = await call("POST", `/api/panels/${panelId}/buttons`, { session: s, body: { button: { label: "X" }, code: { password: "pw" } } });
+    assert.equal(res.status, 400);
+    assert.match(((await res.json()) as any).error, /Manage Roles/);
+    assert.equal(g.roles.length, before);
+  });
+
+  test("panels, announcements and logs only go where the manager can post", async () => {
+    const { g, panelId } = await seed();
+    const s = await managerOf(g, { manageRoles: true, position: 5 });
+    const hidden = fake.addChannel(g, { name: "staff", permission_overwrites: [{ id: g.id, type: 0, allow: "0", deny: String(P.SendMessages) }] });
+    // Lockroom itself may post there.
+    const botRole = g.roles.find((r) => r.name === "Lockroom")!;
+    hidden.permission_overwrites.push({ id: botRole.id, type: 0, allow: String(P.SendMessages), deny: "0" });
+    discordRest.clearCache();
+    const role = fake.addRole(g, { name: "VIP", position: 1 });
+    const refused = [
+      await call("POST", `/api/guilds/${g.id}/panels`, { session: s, body: { channelId: hidden.id, title: "Here" } }),
+      await call("PATCH", `/api/panels/${panelId}`, { session: s, body: { channelId: hidden.id, title: "Panel" } }),
+      await call("POST", `/api/panels/${panelId}/buttons`, { session: s, body: { button: { label: "X" }, code: { password: "pw", roleId: role.id, announceChannelId: hidden.id } } }),
+      await call("PATCH", `/api/guilds/${g.id}/settings`, { session: s, body: { logChannelId: hidden.id } }),
+    ];
+    for (const res of refused) {
+      assert.equal(res.status, 400);
+      assert.match(((await res.json()) as any).error, /yourself/);
+    }
+    const owner = await ownerOf(g);
+    assert.equal((await call("PATCH", `/api/guilds/${g.id}/settings`, { session: owner, body: { logChannelId: hidden.id } })).status, 200);
   });
 
   test("quick role creation: a bare role, for those who may manage roles", async () => {

@@ -76,3 +76,6 @@ export class UserError extends Error {
 export const DEFAULT_COLOR = 0xf5a524;
 export const MAX_BUTTONS_PER_PANEL = 20;
 export const MAX_CODES_PER_BUTTON = 25;
+export const MAX_PANELS_PER_GUILD = 50;
+/** Uploaded panel images and avatars, all panels of a server together. */
+export const MAX_IMAGE_BYTES_PER_GUILD = 50 * 1024 * 1024;

@@ -15,6 +15,30 @@ import { logError } from "../log.js";
 export const api = new Hono<AppEnv>();
 api.use("*", requireSession);
 
+// Writes per user and minute: each one may call Discord or store an image.
+const WRITES_PER_MINUTE = 60;
+const writes = new Map<string, number[]>();
+
+/** Tests only. */
+export const clearWriteLimits = () => writes.clear();
+
+api.use("*", async (c, next) => {
+  if (c.req.method === "GET") return next();
+  const now = Date.now();
+  if (writes.size > 10_000) for (const [k, at] of writes) if (now - at[at.length - 1]! > 60_000) writes.delete(k);
+  const user = c.get("session").user_id;
+  const recent = (writes.get(user) ?? []).filter((at) => now - at < 60_000);
+  if (recent.length >= WRITES_PER_MINUTE) {
+    const fr = requestLang(c) === "fr";
+    return c.json({ error: fr ? "Trop de modifications d'affilée, réessaie dans une minute." : "Too many changes in a row, try again in a minute." }, 429, {
+      "retry-after": String(Math.ceil((recent[0]! + 60_000 - now) / 1000)),
+    });
+  }
+  recent.push(now);
+  writes.set(user, recent);
+  return next();
+});
+
 /** The web UI sends X-Lang; other clients fall back to Accept-Language. */
 const requestLang = (c: Context): Lang => langOf(c.req.header("X-Lang") ?? c.req.header("Accept-Language"));
 
@@ -241,11 +265,12 @@ api.get("/guilds/:gid", async (c) => {
   await guildAccess(c, guildId);
   // Back from re-authorizing Lockroom: its role and permissions just changed.
   if (c.req.query("refresh")) discord.invalidateGuild(guildId);
-  const [g, channels, roles, me] = await Promise.all([
+  const [g, channels, roles, me, canView] = await Promise.all([
     discord.guild(guildId),
     discord.guildChannels(guildId),
     discord.guildRoles(guildId),
     discord.botMember(guildId),
+    service.actorCanView(guildId, actorOf(c)),
   ]);
   await store.upsertGuild(guildId, g.name, g.icon);
   const perms = memberPermissions(g, roles, me);
@@ -270,7 +295,7 @@ api.get("/guilds/:gid", async (c) => {
       inviteUrl: service.inviteUrl(guildId),
     },
     channels: channels
-      .filter((ch) => ch.type === ChannelType.GuildCategory || service.PANEL_CHANNEL_TYPES.includes(ch.type))
+      .filter((ch) => (ch.type === ChannelType.GuildCategory || service.PANEL_CHANNEL_TYPES.includes(ch.type)) && canView(ch))
       .map((ch) => {
         const cp = channelPermissions(g, roles, me, ch);
         return {
@@ -309,7 +334,7 @@ api.patch("/guilds/:gid/settings", imageBody, async (c) => {
     botName: "botName" in b ? (str(b, "botName") ?? null) : undefined,
     botAvatar: "botAvatar" in b ? (str(b, "botAvatar") ?? null) : undefined,
     language: "language" in b ? (b.language === "en" || b.language === "fr" ? b.language : null) : undefined,
-  });
+  }, actorOf(c));
   return c.json({ ok: true });
 });
 
@@ -324,7 +349,7 @@ api.post("/guilds/:gid/panels", imageBody, async (c) => {
   const guildId = c.req.param("gid");
   await guildAccess(c, guildId);
   await store.upsertGuild(guildId);
-  const panel = await service.createPanel(guildId, panelInput(await json(c)));
+  const panel = await service.createPanel(guildId, panelInput(await json(c)), actorOf(c));
   return c.json({ panel: publicPanel(panel) });
 });
 
@@ -334,7 +359,7 @@ function nullableUuid(v: unknown): string | null {
 
 api.patch("/panels/:id", imageBody, async (c) => {
   const panel = await panelAccess(c);
-  const updated = await service.updatePanel(panel, panelInput(await json(c)));
+  const updated = await service.updatePanel(panel, panelInput(await json(c)), actorOf(c));
   return c.json({ panel: publicPanel(updated) });
 });
 
@@ -381,7 +406,7 @@ api.get("/buttons/:id", async (c) => {
 
 api.patch("/buttons/:id", async (c) => {
   const button = await buttonAccess(c);
-  const updated = await service.updateButton(button, buttonInput(await json(c)));
+  const updated = await service.updateButton(button, buttonInput(await json(c)), actorOf(c));
   return c.json({ button: updated });
 });
 

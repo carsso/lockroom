@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, test } from "node:test";
 import { discordRest, eventually, fake, hasDb, reset, seed, service, snowflake, sql, store } from "../test/harness.js";
-import type { Code } from "./types.js";
+import { MAX_IMAGE_BYTES_PER_GUILD, MAX_PANELS_PER_GUILD, type Code } from "./types.js";
 
 async function owner(g: ReturnType<typeof fake.addGuild>) {
   fake.addMember(g, [], g.owner_id);
   return { id: g.owner_id };
 }
+
+/** Bot owner: bypasses every permission check. */
+const SYSTEM = { id: "system", bypass: true };
 
 const code = async (id: string) => (await store.getCode(id))!;
 const button = async (id: string) => (await store.getButton(id))!;
@@ -55,16 +58,16 @@ describe("validation and limits", { skip: !hasDb }, () => {
   test("refuses bot names Discord rejects, non-https images and empty titles", async () => {
     const { g, channel } = await seed();
     const base = { channelId: channel.id, title: "Panel" };
-    await assert.rejects(service.createPanel(g.id, { ...base, botName: "Discord helper" }), /isn't allowed by Discord/);
-    await assert.rejects(service.createPanel(g.id, { ...base, botName: "@everyone" }), /isn't allowed by Discord/);
-    await assert.rejects(service.createPanel(g.id, { ...base, imageUrl: "http://example.test/a.png" }), /https:\/\//);
-    await assert.rejects(service.createPanel(g.id, { ...base, title: "  " }), /needs a title/);
-    await assert.rejects(service.createPanel(g.id, { ...base, channelId: snowflake() }), /doesn't exist/);
+    await assert.rejects(service.createPanel(g.id, { ...base, botName: "Discord helper" }, SYSTEM), /isn't allowed by Discord/);
+    await assert.rejects(service.createPanel(g.id, { ...base, botName: "@everyone" }, SYSTEM), /isn't allowed by Discord/);
+    await assert.rejects(service.createPanel(g.id, { ...base, imageUrl: "http://example.test/a.png" }, SYSTEM), /https:\/\//);
+    await assert.rejects(service.createPanel(g.id, { ...base, title: "  " }, SYSTEM), /needs a title/);
+    await assert.rejects(service.createPanel(g.id, { ...base, channelId: snowflake() }, SYSTEM), /doesn't exist/);
   });
 
   test("emoji shortcodes are saved as emoji, since Discord leaves them as text in bot messages", async () => {
     const { g, channel } = await seed();
-    const p = await service.createPanel(g.id, { channelId: channel.id, title: ":circus_tent: Events", description: "Hi :wave: `:x:`" });
+    const p = await service.createPanel(g.id, { channelId: channel.id, title: ":circus_tent: Events", description: "Hi :wave: `:x:`" }, SYSTEM);
     assert.equal(p.title, "🎪 Events");
     assert.equal(p.description, "Hi 👋 `:x:`");
   });
@@ -79,6 +82,24 @@ describe("validation and limits", { skip: !hasDb }, () => {
       await service.createCode(b, { password: `p${n}`, roleId: role.id }, actor, { publish: false }).catch((e) => (error = e));
     }
     assert.match(String((error as Error)?.message), /at most \d+ codes/);
+  });
+
+  test("a server holds a limited number of panels", async () => {
+    const { g, channel } = await seed();
+    await sql`insert into panels (guild_id, channel_id, title) select ${g.id}, ${channel.id}, 'P' from generate_series(2, ${MAX_PANELS_PER_GUILD})`;
+    await assert.rejects(service.createPanel(g.id, { channelId: channel.id, title: "One more" }, SYSTEM), /at most \d+ panels/);
+  });
+
+  test("a server's uploaded images share a fixed budget; a refused upload leaves no panel", async () => {
+    const { g, channel, panelId } = await seed();
+    await sql`insert into panel_images (panel_id, kind, type, hash, data)
+      values (${panelId}, 'image', 'png', 'full', convert_to(repeat('a', ${MAX_IMAGE_BYTES_PER_GUILD - 32}), 'UTF8'))`;
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64)]);
+    const image = `data:image/png;base64,${png.toString("base64")}`;
+    await assert.rejects(service.createPanel(g.id, { channelId: channel.id, title: "Pic", image }, SYSTEM), /images take more than/);
+    assert.equal((await store.guildPanels(g.id)).length, 1);
+    // Replacing the file that fills the budget is still allowed.
+    await service.updatePanel(await panel(panelId), { channelId: channel.id, title: "Panel", image }, SYSTEM);
   });
 
   test("an unreadable stored code reads as null instead of throwing", async () => {
