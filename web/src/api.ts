@@ -61,7 +61,6 @@ export interface Code {
   code_readable: boolean;
   /** The viewer can't manage this code (role or channel above their permissions). */
   locked?: boolean;
-  imported_from: string | null;
   last_unlock: string | null;
 }
 
@@ -78,7 +77,6 @@ export interface Button {
   case_sensitive: boolean;
   max_attempts: number;
   cooldown_seconds: number;
-  imported_from: string | null;
   fails_24h: number;
   codes: Code[];
 }

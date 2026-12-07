@@ -108,7 +108,6 @@ export function code(over: Partial<Code> = {}): Code {
     announce_channel_id: null,
     welcome_message: null,
     code_readable: true,
-    imported_from: null,
     last_unlock: null,
     ...over,
   };
@@ -128,7 +127,6 @@ export function button(over: Partial<Button> = {}): Button {
     case_sensitive: false,
     max_attempts: 5,
     cooldown_seconds: 300,
-    imported_from: null,
     fails_24h: 0,
     codes: [code()],
     ...over,

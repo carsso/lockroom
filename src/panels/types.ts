@@ -35,7 +35,6 @@ export interface Button {
   case_sensitive: boolean;
   max_attempts: number;
   cooldown_seconds: number;
-  imported_from: string | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -54,7 +53,6 @@ export interface Code {
   welcome_message: string | null;
   password_hash: string | null;
   password_enc: string | null;
-  imported_from: string | null;
   created_at: Date;
   updated_at: Date;
 }

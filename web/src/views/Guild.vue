@@ -184,7 +184,7 @@ const buttonLink = (b: Button) => `/guilds/${props.gid}/panels/${b.panel_id}?but
               <RouterLink :to="buttonLink(b)" class="button-row">
                 <span class="button-emoji"><ButtonEmoji :value="b.emoji" /></span>
                 <span class="button-main">
-                  <strong>{{ emojify(b.label) }} <span v-if="!b.enabled" class="pill">{{ t.guild.disabled }}</span><span v-if="b.imported_from" class="pill">{{ t.guild.imported }}</span><span v-if="b.codes.some((c) => !c.code_readable)" class="pill pill-danger" :title="t.guild.reenterCodeTitle">{{ t.guild.reenterCode }}</span></strong>
+                  <strong>{{ emojify(b.label) }} <span v-if="!b.enabled" class="pill">{{ t.guild.disabled }}</span><span v-if="b.codes.some((c) => !c.code_readable)" class="pill pill-danger" :title="t.guild.reenterCodeTitle">{{ t.guild.reenterCode }}</span></strong>
                   <span class="button-meta">
                     <span class="muted">{{ t.guild.codes(b.codes.length) }}</span>
                     <RoleChip v-for="r in rolesOf(b)" :key="r" :role="roleOf(d, r)" />

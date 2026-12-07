@@ -25,7 +25,6 @@ const detail = (over: Partial<GuildDetail> = {}) =>
         label: "Beta",
         emoji: "<:beta:1>",
         enabled: false,
-        imported_from: "easy-roles",
         fails_24h: 3,
         codes: [code({ id: "k2", role_id: "r2", code_readable: false, last_unlock: hoursAgo(5) }), code({ id: "k3", role_id: "r2", last_unlock: hoursAgo(2) })],
       }),
@@ -136,7 +135,7 @@ describe("Guild", () => {
     expect(team!.find(".pill-danger").text()).toBe("1 ✕");
 
     expect(beta!.find(".button-emoji img").attributes("src")).toBe("https://cdn.discordapp.com/emojis/1.webp?size=48");
-    expect(beta!.find("strong").text()).toBe("Beta disabledimportedcode to re-enter");
+    expect(beta!.find("strong").text()).toBe("Beta disabledcode to re-enter");
     // Two codes on one role: one chip, and the most recent unlock.
     expect(beta!.findAll(".chip")).toHaveLength(1);
     expect(beta!.find(".button-stats").text()).toBe("2 hours ago");

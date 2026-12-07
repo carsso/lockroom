@@ -87,7 +87,6 @@ All of them need the Manage Server permission. French clients see French command
 
 ## More
 
-- [Migrate from easy-roles](docs/migrate-from-easy-roles.md)
 - Development: `npm install`, then `npm run dev` (API and bot) and `npm run dev:web` (dashboard). Discord must reach `/interactions`, so use an HTTPS tunnel locally.
 
 ## Tests

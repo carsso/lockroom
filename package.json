@@ -38,7 +38,6 @@
     "start": "node dist/index.js",
     "test": "node --import tsx --test --test-concurrency=1 \"src/**/*.test.ts\"",
     "typecheck": "tsc -p . --noEmit && tsc -p tsconfig.test.json && vue-tsc -p web --noEmit",
-    "import:easy-roles": "node dist/import/easy-roles.js",
     "test:web": "vitest run --config web/vitest.config.ts",
     "emoji": "node scripts/emoji-shortcodes.mjs"
   }
