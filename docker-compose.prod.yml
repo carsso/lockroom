@@ -1,0 +1,48 @@
+# Production: image built by CI, host network (a firewall that rewrites iptables, CSF for
+# example, can't break it). Both services listen on 127.0.0.1 only.
+services:
+  app:
+    image: ${LOCKROOM_IMAGE:?Set LOCKROOM_IMAGE in .env (ghcr.io/<owner>/lockroom:latest)}
+    restart: unless-stopped
+    env_file: .env
+    network_mode: host
+    environment:
+      HOST: 127.0.0.1
+      PORT: ${HOST_PORT:-8083}
+      DATABASE_URL: postgres://lockroom:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (openssl rand -hex 24)}@127.0.0.1:${POSTGRES_PORT:-55433}/lockroom
+      TZ: Europe/Paris
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 256
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    network_mode: host
+    command: ["postgres", "-c", "listen_addresses=127.0.0.1", "-c", "port=${POSTGRES_PORT:-55433}"]
+    environment:
+      POSTGRES_USER: lockroom
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (openssl rand -hex 24)}
+      POSTGRES_DB: lockroom
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p ${POSTGRES_PORT:-55433} -U lockroom"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgres_data:

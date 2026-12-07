@@ -5,8 +5,10 @@ Requires=docker.service
 
 [Service]
 WorkingDirectory=/opt/lockroom
-ExecStart=/usr/bin/docker compose up --build --remove-orphans
-ExecStop=/usr/bin/docker compose down
+# A restart also updates: pull the latest image first (a failed pull keeps the current one).
+ExecStartPre=-/usr/bin/docker compose -f docker-compose.prod.yml pull --quiet
+ExecStart=/usr/bin/docker compose -f docker-compose.prod.yml up --remove-orphans
+ExecStop=/usr/bin/docker compose -f docker-compose.prod.yml down
 Restart=always
 
 [Install]

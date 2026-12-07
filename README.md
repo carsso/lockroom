@@ -42,8 +42,10 @@ You need Docker and a Discord application from the [Developer Portal](https://di
 
    ```bash
    cp .env.example .env    # fill it in
-   docker compose up -d --build
+   docker compose -f docker-compose.prod.yml up -d
    ```
+
+   `docker-compose.prod.yml` runs the image that CI publishes to GHCR (`LOCKROOM_IMAGE` in `.env`) on the host network, with the app on `127.0.0.1:8083` and Postgres on `127.0.0.1:55433`. The host network keeps working when a firewall rewrites iptables (CSF, for example) and wipes Docker's rules. `lockroom.service` is a systemd unit for it: each restart pulls the latest image first. To build from source instead, use `docker compose -f docker-compose.dev.yml up -d --build`.
 
    Two secrets must be generated before the first start: `ENCRYPTION_KEY` (`openssl rand -base64 32`) and `POSTGRES_PASSWORD` (`openssl rand -hex 24`). Compose refuses to start without `POSTGRES_PASSWORD`.
 
@@ -54,24 +56,6 @@ You need Docker and a Discord application from the [Developer Portal](https://di
 In the server settings, Lockroom's role must sit above the roles it hands out.
 
 Back up `ENCRYPTION_KEY` with the rest of your configuration. Without it, stored codes can't be read.
-
-If a host firewall rewrites iptables (CSF, for example), it can wipe Docker's rules: the container then loses outgoing traffic, and Docker can't create the compose network. Use the host network instead, with a `docker-compose.override.yml` next to the compose file:
-
-```yaml
-services:
-  app:
-    network_mode: host
-    ports: !reset []
-    environment:
-      HOST: 127.0.0.1
-      PORT: "8083"
-      DATABASE_URL: postgres://lockroom:${POSTGRES_PASSWORD}@127.0.0.1:55433/lockroom
-  postgres:
-    network_mode: host
-    command: ["postgres", "-c", "listen_addresses=127.0.0.1", "-c", "port=55433"]
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 55433 -U lockroom"]
-```
 
 ## Discord commands
 
@@ -100,7 +84,7 @@ TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55432/postgres npm test
 
 The tests empty that database. Never point `TEST_DATABASE_URL` at real data.
 
-`npm run typecheck` checks the server, the tests and the dashboard. CI runs all of it on every push and pull request, plus a Docker build.
+`npm run typecheck` checks the server, the tests and the dashboard. CI runs all of it on every push and pull request, plus a Docker build. On `main`, once the tests pass, it publishes the image to GHCR (`latest` and the commit SHA).
 
 ## License
 
