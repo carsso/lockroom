@@ -2,7 +2,7 @@
 # example, can't break it). Both services listen on 127.0.0.1 only.
 services:
   app:
-    image: ${LOCKROOM_IMAGE:?Set LOCKROOM_IMAGE in .env (ghcr.io/<owner>/lockroom:latest)}
+    image: ${LOCKROOM_IMAGE:-ghcr.io/carsso/lockroom:latest}
     restart: unless-stopped
     env_file: .env
     network_mode: host
