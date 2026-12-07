@@ -118,6 +118,7 @@ const en = {
     myData: "My data",
     logout: "Log out",
     language: "Language",
+    source: "Source code on GitHub",
   },
   login: {
     kind: "Discord bot",
@@ -454,6 +455,7 @@ const fr: Messages = {
     myData: "Mes données",
     logout: "Se déconnecter",
     language: "Langue",
+    source: "Code source sur GitHub",
   },
   login: {
     kind: "Bot Discord",

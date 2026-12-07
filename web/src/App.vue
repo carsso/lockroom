@@ -43,6 +43,8 @@ const menu = ref(false);
       <RouterLink to="/legal" class="faint">{{ t.legal.link }}</RouterLink>
       <span class="faint" aria-hidden="true"> · </span>
       <RouterLink to="/terms" class="faint">{{ t.terms.link }}</RouterLink>
+      <span class="faint" aria-hidden="true"> · </span>
+      <a href="https://github.com/carsso/lockroom" target="_blank" rel="noopener" class="faint">{{ t.nav.source }}</a>
     </div>
   </footer>
 

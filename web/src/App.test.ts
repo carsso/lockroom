@@ -27,6 +27,7 @@ describe("App", () => {
     expect(w.find("main .page").text()).toBe("page content");
     expect(w.find('footer a[href="/legal"]').text()).toBe("Legal notice and privacy");
     expect(w.find('footer a[href="/terms"]').text()).toBe("Terms of use");
+    expect(w.find('footer a[href="https://github.com/carsso/lockroom"]').text()).toBe("Source code on GitHub");
   });
 
   it("shows the user with their avatar when signed in", async () => {
