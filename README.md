@@ -101,7 +101,7 @@ TEST_DATABASE_URL=postgres://postgres:test@127.0.0.1:55432/postgres npm test
 
 The tests empty that database. Never point `TEST_DATABASE_URL` at real data.
 
-`npm run typecheck` checks the server, the tests and the dashboard. CI runs all of it on every push and pull request, plus a Docker build. On `main`, once the tests pass, it publishes the image to GHCR (`latest` and the commit SHA).
+`npm run typecheck` checks the server, the tests and the dashboard. `main` only takes pull requests: CI runs all of it on each one, plus a Docker build and a check for vulnerable dependencies, and must pass before the merge. On `main`, once the tests pass, it publishes the image to GHCR (`latest` and the commit SHA).
 
 ## License
 
