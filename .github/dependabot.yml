@@ -14,6 +14,9 @@ updates:
       # Follows the Node version of the Dockerfile.
       - dependency-name: "@types/node"
         update-types: [version-update:semver-major]
+      # vue-tsc doesn't run on TypeScript 7 yet.
+      - dependency-name: typescript
+        versions: [">=7"]
 
   - package-ecosystem: github-actions
     directory: /

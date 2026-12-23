@@ -8,26 +8,26 @@
     "node": ">=22.13"
   },
   "devDependencies": {
-    "@types/node": "^24.19.4",
+    "@types/node": "^24.19.5",
     "@vitejs/plugin-vue": "^6.1.1",
     "@vue/test-utils": "^2.6.0",
     "emojibase-data": "18.0.0",
     "happy-dom": "^21.0.4",
-    "tsx": "^4.23.15",
-    "typescript": "^5.9.3",
-    "vite": "^8.4.1",
+    "tsx": "^4.23.16",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.4",
     "vitest": "^5.1.2",
     "vue": "^3.5.47",
-    "vue-router": "^5.6.1",
-    "vue-tsc": "^3.3.14"
+    "vue-router": "^5.7.2",
+    "vue-tsc": "^3.4.2"
   },
   "dependencies": {
     "@discordjs/rest": "^2.6.3",
     "@discordjs/ws": "^2.0.4",
-    "@hono/node-server": "^2.1.11",
-    "discord-api-types": "^0.38.62",
-    "hono": "^4.13.28",
-    "postgres": "^4.2.0"
+    "@hono/node-server": "^2.1.13",
+    "discord-api-types": "^0.38.64",
+    "hono": "^5.0.5",
+    "postgres": "^4.3.0"
   },
   "scripts": {
     "dev": "tsx watch --env-file=.env src/index.ts",
