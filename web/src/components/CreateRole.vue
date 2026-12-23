@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { ref, useId } from "vue";
 import { api, type GuildDetail, type Role } from "../api";
 import { t } from "../i18n";
 import { toast, toastError } from "../toast";
@@ -10,7 +10,7 @@ const emit = defineEmits<{ created: [role: Role] }>();
 const dialog = ref<HTMLDialogElement>();
 const name = ref("");
 const busy = ref(false);
-const uid = `new-role-${Math.random().toString(36).slice(2, 8)}`;
+const uid = `new-role-${useId()}`;
 
 function open() {
   name.value = props.suggest;

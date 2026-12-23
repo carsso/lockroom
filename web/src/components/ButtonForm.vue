@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, onMounted, reactive, ref, useId, watch } from "vue";
 import { api, generateCode, relative, type Button, type Code, type Event, type GuildDetail } from "../api";
 import { channelChoices, channelIcon, mentionNames, roleChoices, roleOf } from "../guild";
 import { discordText, t } from "../i18n";
@@ -164,7 +164,7 @@ watch(
 const dt = computed(() => discordText(props.d.guild.lang ?? "en"));
 const channelOptions = computed(() => channelChoices(props.d.channels, (c) => c.type !== 4));
 const visibleCodes = computed(() => codes.value.filter((c) => !c.removed));
-const uid = Math.random().toString(36).slice(2, 8);
+const uid = useId();
 const fid = (name: string, key?: number) => `${name}-${uid}${key === undefined ? "" : `-${key}`}`;
 const shown = reactive<Record<number, boolean>>({});
 
